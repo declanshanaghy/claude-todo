@@ -137,15 +137,21 @@ async function real($: $, path: string) {
   }
 }
 
-// The repo `from` is in, its worktree its own; outside any repo, home.
-async function keyFor($: $, from: string) {
+// The repo `from` is in, its worktree its own; undefined outside any repo, or
+// when git can't say.
+async function repoOf($: $, from: string) {
   try {
     const r = await $.process.run(['git', '-C', from, 'rev-parse', '--show-toplevel'], CWD)
     if (r.exitCode === 0 && r.stdout.trim()) return await real($, r.stdout.trim())
   } catch {
     // not a repo, or no git
   }
-  return real($, (await $.env.get('HOME')) ?? from)
+  return undefined
+}
+
+// The list `from` belongs to: its repo's, or home's outside any repo.
+async function keyFor($: $, from: string) {
+  return (await repoOf($, from)) ?? real($, (await $.env.get('HOME')) ?? from)
 }
 
 const isTodo = (t: unknown): t is Todo =>
@@ -229,9 +235,9 @@ async function editTodos($: $, fn: (list: Todo[]) => Todo[], refused: string[] =
     return false
   }
   try {
-    const { at, d, me: self } = await where($)
     const now = await $.clock.now()
     for (let i = 0; i < TRIES; i++) {
+      const { at, d, me: self } = await where($)
       const before = await read($, todos)
       const r = await read($, rev)
       const said: string[] = []
@@ -273,7 +279,8 @@ async function editTodos($: $, fn: (list: Todo[]) => Todo[], refused: string[] =
         refused.push(...said)
         return true
       }
-      await reload($)
+      // Beaten by another session, or the list now lives under another path.
+      await reload($, await settle($, true))
     }
     $.ui.toast('todo: not saved, other sessions kept changing the list; try again')
   } catch (err) {
@@ -422,10 +429,16 @@ async function pruneBackups($: $, bootAt: number) {
 }
 
 // Resolves the list for the session's root; a new one is read from scratch.
-async function settle($: $) {
+// `again` resolves a root already settled once more: a repo moved under the
+// session, with a symlink left at its old path, keeps its root while its list's
+// path changes. Only a repo git finds there counts then: a root that is gone,
+// or a run the host aborts, must not swap the list for home's.
+async function settle($: $, again = false) {
   const r = await $.session.root()
-  if (r === (await read($, root)) && (await read($, dir))) return false
-  const d = await keyFor($, r)
+  const held = await read($, dir)
+  const isSame = r === (await read($, root)) && held !== ''
+  if (isSame && !again) return false
+  const d = isSame ? ((await repoOf($, r)) ?? held) : await keyFor($, r)
   await update($, root, () => r)
   if (d === (await read($, dir))) return false
   await update($, dir, () => d)
@@ -453,7 +466,7 @@ async function sync($: $) {
     const now = `${await mtime($, at.file)}:${await mtime($, `${at.file}-wal`)}`
     if (now === (await read($, stamp))) return
     await update($, stamp, () => now)
-    await reload($)
+    await reload($, await settle($, true))
   } catch (err) {
     await warn($, err)
   }

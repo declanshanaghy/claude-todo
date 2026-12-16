@@ -1,6 +1,6 @@
 # Test cases
 
-**Coverage: 236 of 240 cases (98.3%)** are covered by `claude plugin test .`.
+**Coverage: 239 of 243 cases (98.4%)** are covered by `claude plugin test .`.
 
 Each row is one behaviour worth testing. "Covered by" names the test (by its title) that would fail if the behaviour broke. The tests run against `engine()`, the tests' stand-in for the host, which includes an in-memory SQLite that answers each script from its `-- op` header, so the rows below are about the mod's behaviour, not about the SQL text it sends.
 
@@ -200,6 +200,8 @@ Each row is one behaviour worth testing. "Covered by" names the test (by its tit
 | S16 | A failure in one of the mod's own tools (`update`, `drafts`, `list`, `add`, `delete`, `exec`) answers with what failed, rather than the host's "no hook answered" | a failure in one of the mod's own tools answers with what failed, not as a tool nobody answered |
 | S17 | A todo paused before it ever ran belongs to no session: ▶ Exec, `/todo exec` and `/todo resume` start it from any | a todo paused before it ever ran belongs to no session: exec or resume starts it from any |
 | S18 | A `/clear` hands the todos the ended session owned to the session that goes on; other sessions' stay theirs | a /clear hands the todos the ended session owned to the session that goes on |
+| S19 | A repo moved under a running session (its old path now a symlink) with its list: the next write resolves the path again and lands in the list there | a repo moved under a running session: the next write follows its list to the new path |
+| S20 | A beaten write whose root git can't resolve retries on the session's own list, never home's | a beaten write whose root git can't resolve keeps the session's list, never home's |
 | S13 | The SQL scripts do what the stand-in models (the rev guard, the run-once import, paging) against real sqlite3 | not covered: the test sandbox runs no processes, so the scripts never reach a real sqlite3 |
 
 ## Failures
@@ -221,6 +223,7 @@ Each row is one behaviour worth testing. "Covered by" names the test (by its tit
 | Y2 | A re-read asks only for calls after the copy's last seq | every 2 s the copy re-reads only when the file changed, takes only new calls, and follows a new root |
 | Y3 | Another session's todos and calls appear after a re-read | every 2 s the copy re-reads only when the file changed, takes only new calls, and follows a new root |
 | Y4 | When the session's root moves to another repo, that repo's list replaces this one, read from scratch | every 2 s the copy re-reads only when the file changed, takes only new calls, and follows a new root |
+| Y5 | A re-read finds a repo moved under the session, so the pane shows its list at the new path | a repo moved under a running session: the sync tick shows its list at the new path |
 
 ## Migration
 

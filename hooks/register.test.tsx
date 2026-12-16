@@ -2946,6 +2946,28 @@ test('every 2 s the copy re-reads only when the file changed, takes only new cal
   expect(ops.at(-2)).toMatchObject({ kind: 'read', dir: '/other' })
 })
 
+test('a repo moved under a running session: the sync tick shows its list at the new path', async ($, on) => {
+  const db = seeded([aTodo(1, 'Mine')])
+  db.rev['/proj'] = 3
+  let mtime = 1
+  const where: Where = { db, mtime: () => mtime, repo: () => '/proj' }
+  engine(on, [], undefined, false, where)
+  const clock = mock.clock(on, { now: 1000 })
+  await start($)
+  await clock.advance(2000)
+  moveList(db, '/proj', '/moved')
+  where.repo = () => '/moved'
+  // Another session already at the new path adds one.
+  ;(db.todos['/moved'] ??= {})[2] = aTodo(2, 'Theirs')
+  db.rev['/moved'] = 4
+  mtime = 2
+  await clock.advance(2000)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Button', key: 'todo:1' })).toBeDefined()
+  expect(await ui.find({ type: 'Button', key: 'todo:2' })).toBeDefined()
+  await ui.unmount()
+})
+
 test("calls are read in pages of 100 until a short page", async ($, on) => {
   const calls = Array.from({ length: 250 }, (_, i) => callRow(`c${i}`, 'ag1'))
   const db = seeded([aTodo(1, 'Busy', { status: 'done', hasRun: true })], [agentNode('ag1', 1, { status: 'done' })], calls)
@@ -3024,6 +3046,53 @@ test('a write other sessions keep beating gives up after 5 tries and says so', a
   expect(ops.filter(o => o.kind === 'todos')).toHaveLength(5)
   expect(toasts).toContain('todo: not saved, other sessions kept changing the list; try again')
   expect(titles(db, '/proj')).toEqual([])
+})
+
+// What moving a repo, and its list with it, does to the database.
+const moveList = (db: Db, from: string, to: string) => {
+  db.rev[to] = db.rev[from] ?? 0
+  db.todos[to] = db.todos[from] ?? {}
+  Reflect.deleteProperty(db.rev, from)
+  Reflect.deleteProperty(db.todos, from)
+}
+
+test('a repo moved under a running session: the next write follows its list to the new path', async ($, on) => {
+  const toasts: string[] = []
+  const where: Where = { toasts, repo: () => '/proj' }
+  const { db } = engine(on, [], undefined, true, where)
+  await start($)
+  await todo($, 'add Before')
+  // The session's root stays the old path, a symlink by now.
+  moveList(db, '/proj', '/moved')
+  where.repo = () => '/moved'
+  expect((await todo($, 'add After')).text).toMatch(/^Added #2 After/)
+  expect(titles(db, '/moved')).toEqual(['1 Before', '2 After'])
+  expect(titles(db, '/proj')).toEqual([])
+  expect(toasts.filter(t => t.startsWith('todo: not saved'))).toEqual([])
+})
+
+test("a beaten write whose root git can't resolve keeps the session's list, never home's", async ($, on) => {
+  const where: Where = { repo: () => '/proj' }
+  let beaten = false
+  const { db } = engine(on, [], undefined, true, {
+    get repo() {
+      return where.repo as (path: string) => string | null
+    },
+    sql: (op, d) => {
+      if (op.kind === 'todos' && beaten) {
+        beaten = false
+        d.rev[op.dir] = (d.rev[op.dir] ?? 0) + 1
+      }
+      return undefined
+    },
+  })
+  await start($)
+  await todo($, 'add Before')
+  where.repo = () => null
+  beaten = true
+  expect((await todo($, 'add After')).text).toMatch(/^Added #2 After/)
+  expect(titles(db, '/proj')).toEqual(['1 Before', '2 After'])
+  expect(titles(db, '/home/me')).toEqual([])
 })
 
 test("a folder mkdir can't create makes the pane read-only, saying why", async ($, on) => {
