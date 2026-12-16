@@ -29,7 +29,6 @@ export type Chip =
   | 'stop'
   | 'resume'
   | 'land'
-  | 'refine'
   | 'restart'
   | 'leave'
   | 'takeover'
@@ -46,10 +45,8 @@ export type Chip =
 export function offers(t: Todo, me: string, justStopped: readonly number[]): Chip[] {
   if (isOwnedElsewhere(t, me)) return ['takeover', 'details']
   switch (t.status) {
-    case 'prompting':
     case 'pending':
-      // Nothing may start a prompting todo until its drafts turn it pending.
-      return [...(t.status === 'pending' ? (['exec', 'auto'] as const) : []), 'rename', 'delete', 'details']
+      return ['exec', 'auto', 'rename', 'delete', 'details']
     case 'drafting':
     case 'planning':
       return ['reset']
@@ -61,7 +58,7 @@ export function offers(t: Todo, me: string, justStopped: readonly number[]): Chi
     case 'failed':
       return [
         ...(canResume(t) ? (['resume'] as const) : []),
-        'refine',
+        'exec',
         'restart',
         ...(justStopped.includes(t.n) ? (['leave'] as const) : []),
         'delete',

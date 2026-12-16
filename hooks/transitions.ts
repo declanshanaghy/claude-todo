@@ -18,24 +18,6 @@ export const TABLE: { about: string; transitions: Move[] } = {
     },
     {
       "from": "pending",
-      "to": "prompting",
-      "by": "drafter spawned (＋ add, ✎ Rename)",
-      "at": "register.tsx launchDrafts"
-    },
-    {
-      "from": "prompting",
-      "to": "prompting",
-      "by": "✎ Rename",
-      "at": "register.tsx launchDrafts"
-    },
-    {
-      "from": "prompting",
-      "to": "pending",
-      "by": "drafts stored / drafter ended / sync tick",
-      "at": "register.tsx storeDrafts, unprompt, settlePrompting"
-    },
-    {
-      "from": "pending",
       "to": "drafting",
       "by": "▶ Exec · ⚡ Auto · 🔥 Fire · /todo exec",
       "at": "register.tsx execTodo"
@@ -43,13 +25,13 @@ export const TABLE: { about: string; transitions: Move[] } = {
     {
       "from": "stopped",
       "to": "drafting",
-      "by": "✨ Refine · ↻ Restart · ⏵ Resume · /todo exec, refine, restart, resume",
+      "by": "▶ Exec · ↻ Restart · ⏵ Resume · /todo exec, restart, resume",
       "at": "register.tsx execTodo, restartTodo, resumeTodo"
     },
     {
       "from": "failed",
       "to": "drafting",
-      "by": "✨ Refine · ↻ Restart · ⏵ Resume · /todo exec, refine, restart, resume",
+      "by": "▶ Exec · ↻ Restart · ⏵ Resume · /todo exec, restart, resume",
       "at": "register.tsx execTodo, restartTodo, resumeTodo"
     },
     {
@@ -177,12 +159,6 @@ export const TABLE: { about: string; transitions: Move[] } = {
       "to": "blocked",
       "by": "prompt refused · land started nothing · resume found the work finished",
       "at": "register.tsx submit; protocol.ts land steps 2 and 3, resume step 1"
-    },
-    {
-      "from": "prompting",
-      "to": "[*]",
-      "by": "✕ Delete · /todo delete",
-      "at": "register.tsx deleteTodo"
     },
     {
       "from": "pending",

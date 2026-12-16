@@ -25,10 +25,6 @@ export type Mark = { symbol: string; color: Color; focus: Color }
 export const STOP_RED: Color = '#ff0000'
 
 export const MARK: Record<TodoStatus, Mark> = {
-  // Added, its background drafter still writing its prompt drafts: the
-  // circle filling in toward pending's full one, in a color of its own, as
-  // nothing may start it yet. 240°.
-  prompting: { symbol: '◔', color: '#5555f1', focus: '#aaaaf8' },
   // The palette's one grey, which no chip ever fills with (GREYS).
   pending: { symbol: '●', color: '#8b919c', focus: '#c5c8ce' },
   drafting: { symbol: '✎', color: '#55a3f1', focus: '#aad1f8' }, // 210°
@@ -43,9 +39,8 @@ export const MARK: Record<TodoStatus, Mark> = {
   done: { symbol: '✓', color: '#a355f1', focus: '#d1aaf8' },
   failed: { symbol: '✗', color: '#f1a355', focus: '#f8d1aa' }, // 30°
   // Finished and checked on its branch, its landing held up by something
-  // outside the todo (a review, a push it can't make): a rose, the wheel's
-  // last free 30° step, apart from failed's orange so finished work never
-  // reads as broken. 330°.
+  // outside the todo (a review, a push it can't make): a rose,
+  // apart from failed's orange so finished work never reads as broken. 330°.
   blocked: { symbol: '⊘', color: '#f155a3', focus: '#f8aad1' },
 }
 
@@ -75,17 +70,16 @@ export function markText(s: TodoStatus, rest = '', f?: number): [string, Color] 
 // same, and their counts add up to the whole list.
 export type { View }
 
-export const SUMMARY: readonly View[] = ['running', 'prompting', 'pending', 'failed', 'paused', 'stopped', 'blocked', 'done']
+export const SUMMARY: readonly View[] = ['running', 'pending', 'failed', 'paused', 'stopped', 'blocked', 'done']
 
 // What a fresh pane shows: every unfinished todo, the work that's live or
-// waiting on you (a todo still being prompted included) and the interrupted
-// work ⏵ Resume can pick up, so a pause or a stop never makes one vanish,
+// waiting on you, and the interrupted work ⏵ Resume can pick up, so a pause or a stop never makes one vanish,
 // and the finished work ⇡ Land has yet to land. Done todos are a toggle away.
-export const DEFAULT_VIEW: readonly View[] = ['running', 'prompting', 'pending', 'failed', 'paused', 'stopped', 'blocked']
+export const DEFAULT_VIEW: readonly View[] = ['running', 'pending', 'failed', 'paused', 'stopped', 'blocked']
 
 // The default view before paused and stopped joined it. A view stored as
 // exactly this was never chosen by hand, so it reads as today's default.
-export const OLD_DEFAULT_VIEW: readonly View[] = ['running', 'prompting', 'pending', 'failed']
+export const OLD_DEFAULT_VIEW: readonly View[] = ['running', 'pending', 'failed']
 
 export const viewOf = (s: TodoStatus): View => (s === 'drafting' || s === 'planning' ? 'running' : s)
 
@@ -181,16 +175,15 @@ export const viewToggle = (
 // and, with what the chip does, the todo's hint line while the focus ring is
 // on it. The README's Buttons bullet lists the same table. No two actions
 // share a symbol. The safe "no" choices (Keep, Cancel, Back) all step back
-// with ↩. A confirmation asks in the words of its chip's `does`. 🔥 ⚡ ✨ are
+// with ↩. A confirmation asks in the words of its chip's `does`. 🔥 ⚡ are
 // two cells wide, which needs no sums here: a chip is its own flex item,
 // measured by the engine.
 export const CHIP: Readonly<Record<string, { symbol: string; does: string }>> = {
-  Exec: { symbol: '▶', does: 'run it, picking or writing its prompt first' },
-  Auto: { symbol: '⚡', does: 'run it on its first draft, asking nothing' },
+  Exec: { symbol: '▶', does: 'grill you on what it needs, then run it' },
+  Auto: { symbol: '⚡', does: "run it on Claude's own defaults, asking nothing" },
   Fire: { symbol: '🔥', does: 'auto-run the lowest-numbered pending todo' },
   Rename: { symbol: '✎', does: 'give the todo a new title' },
-  Refine: { symbol: '✨', does: 'rework its prompt in the chat, then run it' },
-  Restart: { symbol: '↻', does: 'run it again from a fresh start' },
+  Restart: { symbol: '↻', does: 'run it again with the same prompt' },
   Resume: { symbol: '⏵', does: 'pick its run up where it left off' },
   Land: { symbol: '⇡', does: 'retry landing its finished branch' },
   Pause: { symbol: '⏸', does: 'halt it, keeping its run to resume' },

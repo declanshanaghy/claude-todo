@@ -1,5 +1,4 @@
 export type TodoStatus =
-  | 'prompting'
   | 'pending'
   | 'drafting'
   | 'planning'
@@ -37,24 +36,10 @@ export type Todo = {
   // Its agent can't be woken again (stopped by the person, or taken over from
   // another session): ▶ Resume starts a fresh agent on the work it kept.
   isAgentGone?: boolean
-  // Candidate prompts its drafting subagent stored when it was added (or
-  // renamed), best first: ▶ Exec offers them without drafting, ⚡ Auto takes
-  // the first. Never the chosen prompt, which stays `prompt`.
-  drafts?: Draft[]
-  // While prompting: when its drafter started. The session that spawned it is
-  // `owner`; another session counts the todo stuck once this is old enough.
-  promptingAt?: number
   // Set when ▶ Exec, ⚡ Auto or 🔥 Fire last fired it: whether that run skips
-  // every question, so the drafting hint reads its mode.
+  // every question, so the hint while it's drafting reads its mode.
   isAuto?: boolean
 }
-
-// One candidate prompt: a short name for the question's option, and the task.
-export type Draft = { label: string; prompt: string }
-
-// A todo's drafting subagent while it works: the key its launch gave it, and
-// its agent id once known.
-export type Drafting = { key: string; agentId?: string; at: number }
 
 // A prompt the host refused because the session was stopped, held until the
 // person's next message, with the todo's state before it went into the chat.
@@ -137,7 +122,7 @@ export type PaneUi = {
   // What `shown` was before paused and stopped joined the default view (the
   // old default exactly reads as the new one): read until a toggle drops it.
   views?: View[]
-  // What `views` was before prompting had a toggle: read once, then dropped.
+  // What `views` was before that: read once, then dropped.
   view?: View[]
 }
 
@@ -189,17 +174,6 @@ declare module 'claude-code' {
       // A done todo's time in the tree in ms (0 keeps it), and the todos past it.
       ttl: number
       expired: number[]
-      // The session's title as the prompt bar shows it; '' for none.
-      sessionTitle: string
-      // This session's drafting subagents: by todo while one is in flight,
-      // and by agent id until each ends; each todo's latest drafting key, and
-      // the last key's number.
-      drafting: Record<number, Drafting>
-      drafters: Record<string, { n: number; key: string }>
-      draftKeys: Record<number, string>
-      draftSeq: number
-      // The agent type the drafting subagents spawn as.
-      drafterType: string
       // Whether the pane draws its hover labels (/todo tooltips): this
       // session's copy of $.store's `tooltips`, which keeps it across
       // sessions, so the pane's render can read it.

@@ -343,8 +343,8 @@ export function drawPane($: $, e: RenderInput<'Pane'>, { queued, me, fault, ring
     // fill is the color of the status it leads to.
     const make: Record<Chip, () => JSX.Element> = {
       // Exec and Auto start a run (through drafting), so both wear running's fill.
-      exec: () => btn('exec', 'Exec', () => execTodo($, t, false), 'running'),
-      auto: () => btn('auto', 'Auto', () => execTodo($, t, false, true), 'running'),
+      exec: () => btn('exec', 'Exec', () => execTodo($, t), 'running'),
+      auto: () => btn('auto', 'Auto', () => execTodo($, t, true), 'running'),
       rename: () => btn('rename', 'Rename', () => patchUi($, x => ({ ...x, renaming: t.n })), 'edit'),
       delete: () => btn('delete', 'Delete', () => askConfirm($, t.n, 'delete'), 'danger'),
       reset: () => btn('reset', 'Reset', () => resetTodo($, t)),
@@ -354,7 +354,6 @@ export function drawPane($: $, e: RenderInput<'Pane'>, { queued, me, fault, ring
       // Land starts a run too (one agent landing the kept branch), so it
       // wears running's fill, as Resume does.
       land: () => btn('land', 'Land', () => landTodo($, t), 'running'),
-      refine: () => btn('refine', 'Refine', () => execTodo($, t, true), 'drafting'),
       restart: () => btn('restart', 'Restart', () => restartTodo($, t), 'drafting'),
       leave: () => btn('leave', 'Leave', () => leaveTodo($, t.n)),
       // In flight in another session: its task ids aren't this one's to pause.
@@ -372,11 +371,9 @@ export function drawPane($: $, e: RenderInput<'Pane'>, { queued, me, fault, ring
             ? 'planning in the chat…'
             : t.hasRun
               ? 'continuing in the chat…'
-              : !t.isAuto
-                ? 'answer the prompt question in the chat…'
-                : t.prompt
-                  ? 'starting with the first draft…'
-                  : 'drafting the prompt…'
+              : t.isAuto
+                ? 'settling the prompt…'
+                : 'answer the questions in the chat…'
         : ''
     if (c === 'delete') {
       return {
@@ -584,22 +581,10 @@ export function drawPane($: $, e: RenderInput<'Pane'>, { queued, me, fault, ring
         : t.prompt
           ? promptRows(promptLines)
           : [
-              t.status === 'prompting' ? (
-                <Text color={markOf('prompting').color} italic>
-                  {' '}
-                  no prompt yet: drafting prompts…
-                </Text>
-              ) : t.status === 'pending' && t.drafts?.length ? (
-                // Its drafts are in: Exec offers them rather than drafting one.
-                // ▶ Exec asks which to run; ⚡ Auto and 🔥 Fire take drafts[0].
-                <Text dimColor italic wrap="truncate-end">
-                  {' '}
-                  {plural(t.drafts.length, 'draft')}: ▶ Exec asks, ⚡/🔥 take the 1st
-                </Text>
-              ) : t.status === 'pending' ? (
+              t.status === 'pending' ? (
                 <Text dimColor italic>
                   {' '}
-                  no prompt yet: ▶ Exec drafts one
+                  no prompt yet: ▶ Exec grills you first
                 </Text>
               ) : (
                 // Fired: its prompt is Claude's to settle, and Exec isn't the way on.

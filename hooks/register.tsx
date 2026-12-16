@@ -1,14 +1,14 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { AgentNode, Call, Confirm, Detail, Draft, Drafting, ImageRef, Kept, PaneUi, Queued, Todo, Turn, View } from '../types'
+import type { AgentNode, Call, Confirm, Detail, ImageRef, Kept, PaneUi, Queued, Todo, Turn, View } from '../types'
 import { CWD, DbError, backups, callsAfter, dropBackups, importTodos, locate, snapshot, writeAgents, writeCall, writeTodos, writeTurn } from './db'
 import { drawDetail } from './detail'
 import { imageRefs, splitImages, thumbnail } from './images'
 import { DEFAULT_VIEW, OLD_DEFAULT_VIEW, SUMMARY, statusToast, tallyText } from './marks'
 import { type Chip, INFLIGHT, canMove, canResume, isOwnedElsewhere, moveRefusal, offers } from './moves'
 import { drawPane, focusOrder, listWindow, rehome, showRow } from './pane'
-import { draftsPrompt, execPrompt, landPrompt, restartPrompt, resumePrompt } from './protocol'
+import { execPrompt, landPrompt, restartPrompt, resumePrompt } from './protocol'
 
 export const PANE = 'todo'
 
@@ -83,19 +83,6 @@ const offset = atom({ plugin: 'todo', key: 'offset' } as const, 0)
 // whose time is up: the tree leaves them out; the database keeps them.
 const ttl = atom({ plugin: 'todo', key: 'ttl' } as const, 0)
 const expired = atom({ plugin: 'todo', key: 'expired' } as const, [] as number[])
-// The session's title, as the prompt bar shows it; '' while it has none. The
-// engine offers no getter, so the classic SessionStart and UserPromptSubmit
-// events, which carry it, keep it current.
-const sessionTitle = atom({ plugin: 'todo', key: 'sessionTitle' } as const, '')
-// Each todo's drafting subagent while it works; every drafter this session
-// spawned, by agent id, until it ends; each todo's latest drafting key (drafts
-// sent under an older one were asked for an old title) and the last key's
-// number; and the agent type drafters spawn as.
-const drafting = atom({ plugin: 'todo', key: 'drafting' } as const, {} as Record<number, Drafting>)
-const drafters = atom({ plugin: 'todo', key: 'drafters' } as const, {} as Record<string, { n: number; key: string }>)
-const draftKeys = atom({ plugin: 'todo', key: 'draftKeys' } as const, {} as Record<number, string>)
-const draftSeq = atom({ plugin: 'todo', key: 'draftSeq' } as const, 0)
-const drafterType = atom({ plugin: 'todo', key: 'drafterType' } as const, 'Explore')
 
 const CALLS_PER_AGENT = 200
 const CALLS_TOTAL = 1500
@@ -157,6 +144,16 @@ async function keyFor($: $, from: string) {
 const isTodo = (t: unknown): t is Todo =>
   typeof t === 'object' && t !== null && typeof (t as Todo).n === 'number' && typeof (t as Todo).title === 'string'
 
+// Stored rows as this version reads them. One an earlier version left as
+// `prompting` (its prompt drafts being written in the background) waits like
+// any pending todo, and stored drafts are dropped.
+function todosIn(rows: readonly unknown[]): Todo[] {
+  return rows.filter(isTodo).map(t => {
+    const { drafts: _d, promptingAt: _p, ...kept } = t as Todo & { drafts?: unknown; promptingAt?: unknown }
+    return (kept.status as string) === 'prompting' ? assign<Todo>(kept, { status: 'pending', owner: undefined }) : kept
+  })
+}
+
 async function where($: $) {
   const at = await read($, db)
   if (!at) throw new DbError(await read($, fault))
@@ -188,7 +185,7 @@ async function reload($: $, fresh = false) {
   const snap = await snapshot($, at, d, CALLS_TOTAL)
   // A write of this session's that landed after the read began stays.
   if (fresh || snap.rev >= (await read($, rev))) {
-    await update($, todos, () => snap.todos.filter(isTodo))
+    await update($, todos, () => todosIn(snap.todos))
     await update($, rev, () => snap.rev)
   }
   await update($, agents, () => snap.agents)
@@ -345,7 +342,7 @@ async function importInto($: $, d: string, id: string, incoming: Todo[], own: (t
   const fresh = (t: Todo) => !t.hasRun && t.status === 'pending'
   for (let i = 0; i < TRIES; i++) {
     const snap = await snapshot($, at, d, 1)
-    const have = snap.todos.filter(isTodo)
+    const have = todosIn(snap.todos)
     const taken = new Set(have.map(t => t.n))
     let top = Math.max(0, ...taken, ...incoming.map(t => t.n))
     const put: Todo[] = []
@@ -372,7 +369,7 @@ async function importInto($: $, d: string, id: string, incoming: Todo[], own: (t
 // directory's list (see importInto), then clears them; this session's links
 // follow any renumbering.
 async function migrate($: $) {
-  const old = (await read($, legacy)).filter(isTodo)
+  const old = todosIn(await read($, legacy))
   if (old.length === 0) return
   const { d, me: self } = await where($)
   const renum = await importInto($, d, `session:${self}`, old, t => (INFLIGHT.has(t.status) ? { ...t, owner: self } : t))
@@ -400,7 +397,7 @@ async function migrateStore($: $) {
   for (const k of keys.filter(x => x.startsWith('dir:'))) {
     const path = k.slice('dir:'.length)
     const v = (await $.store.get(k)) as { todos?: unknown[] } | undefined
-    const incoming = (Array.isArray(v?.todos) ? v.todos : []).filter(isTodo)
+    const incoming = todosIn(Array.isArray(v?.todos) ? v.todos : [])
     const d = await keyFor($, path)
     await importInto($, d, `store:${path}`, incoming, t => t)
     const there = new Set((await snapshot($, at, d, 1)).todos.map(t => norm(t.title)))
@@ -649,17 +646,17 @@ export async function toggle($: $, id: string) {
 // they were recorded then. One stored as `shown` reads that way. One stored as
 // `views`, before paused and stopped joined the default, reads as today's
 // default when it is exactly the old one (nobody picked it by hand) and as
-// itself otherwise. A view stored as `view`, before prompting had its own
-// toggle, also shows prompting todos wherever it showed pending ones, as they
-// were pending then. A toggle writes `filter` and drops every older field.
-const isOldDefault = (vs: readonly View[]) => vs.length === OLD_DEFAULT_VIEW.length && OLD_DEFAULT_VIEW.every(v => vs.includes(v))
-const olderView = (vs: readonly View[], was: (v: View) => View = v => v) =>
-  SUMMARY.filter(v => vs.includes(v === 'blocked' ? 'failed' : was(v)))
+// itself otherwise. One stored as `view` is older still, and reads as itself.
+// Any of them may name a status that is no more, which is left out. A toggle
+// writes `filter` and drops every older field.
+const known = (vs: readonly View[]) => SUMMARY.filter(v => vs.includes(v))
+const isOldDefault = (vs: readonly View[]) => known(vs).join() === OLD_DEFAULT_VIEW.join()
+const olderView = (vs: readonly View[]) => SUMMARY.filter(v => vs.includes(v === 'blocked' ? 'failed' : v))
 export const viewIn = (u: PaneUi): readonly View[] => {
-  if (u.filter) return u.filter
+  if (u.filter) return known(u.filter)
   if (u.shown) return olderView(u.shown)
   if (u.views) return isOldDefault(u.views) ? DEFAULT_VIEW : olderView(u.views)
-  return u.view ? olderView(u.view, v => (v === 'prompting' ? 'pending' : v)) : DEFAULT_VIEW
+  return u.view ? olderView(u.view) : DEFAULT_VIEW
 }
 
 export const nextView = (view: readonly View[], v: View | 'all'): View[] => {
@@ -711,18 +708,17 @@ export const VERBS: readonly { verb: string; also?: readonly string[]; use: stri
   { verb: 'show', also: ['', 'list'], use: '/todo [show|list]', means: 'open and focus the pane' },
   { verb: 'noshow', use: '/todo noshow', means: 'close the pane until /todo show' },
   { verb: 'add', use: '/todo [add] <title>', means: 'store a todo; add only before a verb word' },
-  { verb: 'exec', use: '/todo exec [auto] <n|title>', means: 'run a todo; auto asks nothing' },
+  { verb: 'exec', use: '/todo exec [auto] <n|title>', means: 'grill you on a todo, then run it; auto asks nothing' },
   { verb: 'auto', use: '/todo auto [<n|title>]', means: 'exec auto, by default the next pending' },
   { verb: 'resume', use: '/todo resume <n|title>', means: 'pick a paused or stopped todo up' },
   { verb: 'land', use: '/todo land <n|title>', means: "retry landing a blocked todo's branch" },
   { verb: 'pause', use: '/todo pause <n|title>', means: 'pause a running todo' },
   { verb: 'stop', use: '/todo stop <n|title>', means: 'stop a todo and keep it' },
-  { verb: 'refine', use: '/todo refine <n|title>', means: 'pick a new prompt, then restart' },
   { verb: 'restart', use: '/todo restart <n|title>', means: 'run again with the same prompt' },
   { verb: 'reset', use: '/todo reset <n|title>', means: 'put a stuck todo back to pending or stopped' },
   { verb: 'delete', use: '/todo delete <n|title>', means: "remove a todo that isn't in flight; its branch stays" },
   { verb: 'takeover', use: '/todo takeover <n|title>', means: "take another session's todo over" },
-  { verb: 'rename', use: '/todo rename <n> <new title>', means: 'retitle a todo, drafting again' },
+  { verb: 'rename', use: '/todo rename <n> <new title>', means: 'retitle a todo' },
   { verb: 'leave', use: '/todo leave <n|title>', means: 'leave a just-stopped todo as it is' },
   { verb: 'details', use: '/todo details <n|title>', means: 'its prompt, runs and agents in the pane' },
   { verb: 'tooltips', use: '/todo tooltips [on|off]', means: "turn the pane's hover labels on or off" },
@@ -781,168 +777,7 @@ export async function addTodo($: $, title: string) {
   // its subtasks and their turns stay folded.
   await patchUi($, u => (u.expanded.includes(`t${n}`) ? u : { ...u, expanded: [...u.expanded, `t${n}`] }))
   $.ui.toast(`＋ added #${n}`)
-  queueDrafts($, n)
   return n
-}
-
-// ---------- prompt drafts ----------
-
-// How long a todo another session put in prompting may stay there before
-// this one counts its drafter gone (that session cleared or quit) and hands it
-// back as pending. One this session prompts goes back as soon as its drafter
-// isn't tracked here any more.
-export const DRAFT_WAIT_MS = 120_000
-export const DRAFTS_TAG = (n: number) => `[todo-drafts:${n}] `
-
-// Adding stays instant: the drafting subagent starts from a timer, never
-// inside the add (a command's hook can't wait on what it starts).
-function queueDrafts($: $, n: number) {
-  $.clock.after(0, () => void launchDrafts($, n).catch(() => undefined))
-}
-
-// The plugin spawns the drafter itself: a small, read-only agent type it
-// registered, in the background. It answers with its drafts and the key it
-// was given, as JSON its turn.complete reads; it is never linked as the
-// todo's run. Each launch gets a new key, so a rename's stale drafts are told
-// apart from the ones the new title asked for. Once it's spawned, a pending
-// todo turns prompting (nothing may start it) until its drafts are stored, or
-// its drafter ends without them; one that already started is left as it is.
-async function launchDrafts($: $, n: number) {
-  const t = (await read($, todos)).find(x => x.n === n)
-  if (!t) return
-  const seq = (await read($, draftSeq)) + 1
-  await update($, draftSeq, () => seq)
-  const key = `${n}.${seq}`
-  const at = await $.clock.now()
-  await update($, draftKeys, k => ({ ...k, [n]: key }))
-  await update($, drafting, d => ({ ...d, [n]: { key, at } }))
-  const others = (await read($, todos)).filter(x => x.n !== n).map(x => `#${x.n} ${x.title} (${x.status})`)
-  const description = `${DRAFTS_TAG(n)}Draft prompts for #${n}`
-  const args = { prompt: draftsPrompt(t, key, { sessionTitle: await read($, sessionTitle), others }), description, model: 'haiku' }
-  let ran: Awaited<ReturnType<$['agent']['spawn']>> | undefined
-  for (const subagentType of [...new Set([await read($, drafterType), 'Explore'])]) {
-    try {
-      ran = await $.agent.spawn({ ...args, subagentType })
-    } catch (err) {
-      ran = { deny: err instanceof Error ? err.message : String(err) }
-    }
-    if (ran.deny === undefined) break
-  }
-  const isMine = async () => (await read($, drafting))[n]?.key === key
-  if (ran?.deny !== undefined) {
-    if (!(await isMine())) return
-    await update($, drafting, d => omit(d, n))
-    // A rename's drafter that can't start: the earlier one's prompting ends.
-    await unprompt($, n)
-    return
-  }
-  // Its id tells its end apart; an answer without one is found by its tag.
-  // Untracked (no id to tell its end by), it can't hold the todo: drafts it
-  // stores still land.
-  const id = ran?.agentId ?? (await findDrafter($, description))
-  if (!id) return
-  await update($, drafters, x => ({ ...x, [id]: { n, key } }))
-  if (!(await isMine())) return
-  await update($, drafting, d => (d[n]?.key === key ? { ...d, [n]: { ...d[n], agentId: id } } : d))
-  const self = await read($, me)
-  const isHeld = (x: Todo) => x.status === 'pending' || x.status === 'prompting'
-  await patchTodo($, n, x => (isHeld(x) ? { ...x, status: 'prompting', owner: self, promptingAt: at } : x))
-  // Its drafts (or its end) may have come in while that was written.
-  if ((await read($, drafting))[n] === undefined) await unprompt($, n)
-}
-
-// A prompting todo goes back to pending: its drafts are stored, or its
-// drafter ended (or never started) without them, so ▶ Exec drafts in the chat.
-const toPending = (t: Todo) => assign(t, { status: 'pending', owner: undefined, promptingAt: undefined })
-
-async function unprompt($: $, n: number) {
-  if ((await read($, todos)).find(x => x.n === n)?.status !== 'prompting') return
-  await patchTodo($, n, x => (x.status === 'prompting' ? toPending(x) : x))
-}
-
-// A todo left prompting with no drafter to finish it goes back to pending at
-// the next sync: one this session prompts once its drafter isn't tracked here
-// (it ended unseen, or the session's state was reset by a /clear or a
-// restart), another session's once DRAFT_WAIT_MS have passed.
-async function settlePrompting($: $) {
-  const list = await read($, todos)
-  if (!list.some(t => t.status === 'prompting')) return
-  const self = await read($, me)
-  const live = await read($, drafting)
-  const now = await $.clock.now()
-  const isStuck = (t: Todo) =>
-    t.status === 'prompting' && (t.owner === self ? live[t.n] === undefined : now - (t.promptingAt ?? 0) >= DRAFT_WAIT_MS)
-  const stuck = new Set(list.filter(isStuck).map(t => t.n))
-  if (stuck.size === 0) return
-  await editTodos($, l => l.map(t => (stuck.has(t.n) && t.status === 'prompting' ? toPending(t) : t)))
-  await syncStatus($)
-}
-
-async function findDrafter($: $, description: string) {
-  try {
-    const known = await read($, drafters)
-    return (await $.agent.list()).filter(a => a.description === description && !known[a.id]).at(-1)?.id
-  } catch {
-    return undefined
-  }
-}
-
-function omit<V>(o: Record<number, V>, n: number): Record<number, V> {
-  const { [n]: _, ...rest } = o
-  return rest
-}
-
-// Drafts a drafter stored, which take a prompting todo to pending. Ones whose
-// key an earlier launch had (the todo was renamed since) are refused; a todo
-// that already started keeps them and nothing is interrupted.
-async function storeDrafts($: $, a: { n?: unknown; key?: unknown; drafts?: unknown }) {
-  const t = (await read($, todos)).find(x => x.n === a.n)
-  if (!t) return { result: `No todo #${String(a.n)}.`, isError: true as const }
-  const key = str(a.key)
-  if (key && key !== (await read($, draftKeys))[t.n]) return { result: `#${t.n} was renamed since; these drafts are stale and were not stored.` }
-  const raw = Array.isArray(a.drafts) ? (a.drafts as unknown[]) : []
-  const drafts: Draft[] = raw
-    .map(d => (typeof d === 'object' && d !== null ? (d as Record<string, unknown>) : {}))
-    .map(d => ({ label: str(d['label']).trim(), prompt: str(d['prompt']).trim() }))
-    .filter(d => d.label && d.prompt)
-    .slice(0, 3)
-  if (drafts.length === 0) return { result: 'No drafts given: each needs a label and a prompt.', isError: true as const }
-  await update($, drafting, d => omit(d, t.n))
-  await patchTodo($, t.n, x => (x.status === 'prompting' ? toPending({ ...x, drafts }) : { ...x, drafts }))
-  return { result: `Stored ${drafts.length} drafts for #${t.n}.` }
-}
-
-// A drafter's turn ended: if it stored nothing, its todo isn't prompting any
-// more, and ▶ Exec drafts in the chat.
-// The drafts in a drafter's answer: the JSON object it was asked for, found
-// from its first { to its last }, so a fence or a stray line around it is
-// fine. Undefined when there's none.
-export function draftsIn(answer: string): unknown[] | undefined {
-  const from = answer.indexOf('{')
-  const to = answer.lastIndexOf('}')
-  if (from === -1 || to <= from) return undefined
-  try {
-    const v = JSON.parse(answer.slice(from, to + 1)) as { drafts?: unknown }
-    return Array.isArray(v.drafts) ? v.drafts : undefined
-  } catch {
-    return undefined
-  }
-}
-
-async function drafterEnded($: $, id: string, failed: boolean, answer = '') {
-  const who = (await read($, drafters))[id]
-  if (!who) return
-  // Its drafts come back as its answer: a tool call from a background
-  // drafter's loop never reached the mod's tool.call hook.
-  const sent = failed ? undefined : draftsIn(answer)
-  if (sent) await storeDrafts($, { n: who.n, key: who.key, drafts: sent })
-  await update($, drafters, d => Object.fromEntries(Object.entries(d).filter(([k]) => k !== id)))
-  if ((await read($, drafting))[who.n]?.key !== who.key) return
-  await update($, drafting, d => omit(d, who.n))
-  if ((await read($, todos)).find(x => x.n === who.n)?.status === 'prompting') {
-    $.ui.toast(`#${who.n}: ${failed ? 'its drafter failed' : 'no prompt drafts'}; ▶ Exec drafts in the chat`)
-  }
-  await unprompt($, who.n)
 }
 
 async function clearRun($: $, n: number) {
@@ -1017,8 +852,6 @@ function resumeRefusal(t: Todo) {
       return `${at}: nothing to resume.`
     case 'blocked':
       return blockedNote(t)
-    case 'prompting':
-      return stillPrompting(t.n)
     default:
       return `${at}: already in flight; pause or stop it in the pane (/todo show).`
   }
@@ -1031,7 +864,7 @@ export const USAGE = `Usage: ${VERBS.map(v => v.use).join(' · ')}`
 // The chips with a /todo verb of their own name beyond exec, auto and resume,
 // which have theirs above. Each acts through the function its chip calls,
 // once offers() (moves.ts) says the todo's row offers that chip.
-const CHIP_VERBS: readonly Chip[] = ['pause', 'stop', 'land', 'refine', 'restart', 'reset', 'delete', 'takeover', 'rename', 'leave', 'details']
+const CHIP_VERBS: readonly Chip[] = ['pause', 'stop', 'land', 'restart', 'reset', 'delete', 'takeover', 'rename', 'leave', 'details']
 const isChipVerb = (v: string): v is Chip => (CHIP_VERBS as readonly string[]).includes(v)
 
 // Why `verb` can't take `t`: the chip isn't on its row now. `on` is what the
@@ -1046,7 +879,7 @@ function chipRefusal(t: Todo, verb: Chip, on: readonly Chip[]) {
   }
   if (on.includes('takeover')) return `${at} in another session.`
   if (verb === 'takeover') return `${at}, not in flight in another session: nothing to take over.`
-  if (verb === 'leave' && on.includes('refine')) return `#${t.n} wasn't just stopped: nothing to leave.`
+  if (verb === 'leave' && on.includes('restart')) return `#${t.n} wasn't just stopped: nothing to leave.`
   return `${at}, so /todo ${verb} doesn't apply; it takes ${on.map(v => `/todo ${v} ${t.n}`).join(' · ')}.`
 }
 
@@ -1065,7 +898,7 @@ async function chipCommand($: $, verb: Chip, words: readonly string[]) {
   if (!on.includes(verb)) return chipRefusal(t, verb, on)
   // A confirmation the pane was asking for this todo is answered by the command.
   await patchUi($, u => (u.confirm?.n === t.n ? { ...u, confirm: null } : u))
-  // Refine and Restart submit a prompt, which a command's own hook can't (it
+  // Land and Restart submit a prompt, which a command's own hook can't (it
   // would wait on the turn the command holds): they start from a timer once
   // it answered, if the todo still offers them then.
   const later = (go: (now: Todo) => Promise<unknown>) => {
@@ -1084,9 +917,6 @@ async function chipCommand($: $, verb: Chip, words: readonly string[]) {
     case 'land':
       later(now => landTodo($, now))
       return `Landing #${t.n} ${t.title}: Claude retries landing its branch in the chat.`
-    case 'refine':
-      later(now => execTodo($, now, true))
-      return `Refining #${t.n} ${t.title}: answer the prompt question in the chat.`
     case 'restart':
       later(now => restartTodo($, now))
       return `Restarting #${t.n} ${t.title} from scratch with its current prompt.`
@@ -1115,25 +945,15 @@ export const nextRunnable = (list: readonly Todo[]) =>
 
 export const NONE_PENDING = 'No pending todo to run.'
 
-// What an exec of a prompting todo answers: nothing may start it yet.
-export const stillPrompting = (n: number) => `#${n}'s prompts are still being drafted: it can start once they're ready.`
-
-// What `/todo exec auto` and 🔥 Fire say when nothing is pending: that, or,
-// while some todo is still prompting, that its prompts are on their way.
-export const noneRunnable = (list: readonly Todo[]) => {
-  const next = list.filter(t => t.status === 'prompting').sort((a, b) => a.n - b.n)[0]
-  return next ? `${NONE_PENDING} ${stillPrompting(next.n)}` : NONE_PENDING
-}
-
 // What 🔥 Fire would do now: the todo it launches, or why it can't launch
-// one. Nothing pending (a prompting todo is skipped, and so is a stopped or
-// failed one, which only ▶ Exec restarts), or this directory's live agents
+// one. Nothing pending (a stopped or failed one, which only ▶ Exec restarts,
+// is skipped), or this directory's live agents
 // already fill the cap. The header's dimmed look (fireBlock) and a press
 // (fireNext) both read this, so the chip is dimmed exactly when a press
 // would only say why.
 export function fireTarget(list: readonly Todo[], nodes: readonly AgentNode[], cap: number): Todo | string {
   const t = nextRunnable(list)
-  if (!t) return noneRunnable(list)
+  if (!t) return NONE_PENDING
   const live = nodes.filter(a => a.status === 'running').length
   return live >= cap ? `The agent cap is reached (${live} of ${cap} running).` : t
 }
@@ -1152,62 +972,53 @@ export async function fireNext($: $) {
     $.ui.toast(to)
     return to
   }
-  return execTodo($, to, false, true)
+  return execTodo($, to, true)
 }
 
 const execNote = (t: Todo, auto: boolean) =>
   auto
-    ? `Auto-executing #${t.n} ${t.title}: Claude ${t.drafts?.length ? 'takes the best drafted prompt' : 'drafts the prompt'} and launches it, no questions asked.`
-    : `Executing #${t.n} ${t.title}: answer the prompt question in the chat.`
+    ? `Auto-executing #${t.n} ${t.title}: Claude settles what it leaves open and launches it, no questions asked.`
+    : `Executing #${t.n} ${t.title}: answer the questions in the chat.`
 
-// Why `t` can't be executed now, or undefined when it can. A prompting todo
-// waits for its drafter, whatever asked (▶ Exec, ⚡ Auto, 🔥 Fire, /todo exec).
-const execBlock = (t: Todo, refine: boolean) =>
-  t.status === 'prompting'
-    ? stillPrompting(t.n)
-    : t.status === 'blocked'
-      ? blockedNote(t)
-      : !refine && !isRunnable(t)
-        ? `#${t.n} is ${t.status}.`
-        : undefined
+// Why `t` can't be executed now, or undefined when it can, whatever asked
+// (▶ Exec, ⚡ Auto, 🔥 Fire, /todo exec).
+const execBlock = (t: Todo) =>
+  t.status === 'blocked' ? blockedNote(t) : !isRunnable(t) ? `#${t.n} is ${t.status}.` : undefined
 
-// /todo exec and mcp__todo__exec: refuses what can't run now (a prompting
-// todo waits for its drafts, as everywhere), else starts the exec. A hook's
-// own submit would wait on the turn it holds (the command's, or the tool
-// call's), so the exec starts from a timer once the hook answered.
+// /todo exec and mcp__todo__exec: refuses what can't run now, else starts
+// the exec. A hook's own submit would wait on the turn it holds (the command's,
+// or the tool call's), so the exec starts from a timer once the hook answered.
 function queueExec($: $, t: Todo, auto: boolean): { text: string; isQueued: boolean } {
-  const why = execBlock(t, false)
+  const why = execBlock(t)
   if (why !== undefined) return { text: why, isQueued: false }
   $.clock.after(0, () => {
     void (async () => {
       const now = (await read($, todos)).find(x => x.n === t.n)
-      if (now) await execTodo($, now, false, auto)
+      if (now) await execTodo($, now, auto)
     })()
   })
   return { text: execNote(t, auto), isQueued: true }
 }
 
-// `auto` skips every question: Claude picks the prompt and, for multi-step
-// work, plans on defaults and runs it without plan-mode approval.
-export async function execTodo($: $, t: Todo, refine: boolean, auto = false) {
-  const why = execBlock(t, refine)
+// Claude grills the person on the todo (the grill-me skill) until what it
+// needs is settled, then runs it. `auto` skips every question: Claude settles
+// the open points itself and, for multi-step work, plans on defaults and runs
+// it without plan-mode approval.
+export async function execTodo($: $, t: Todo, auto = false) {
+  const why = execBlock(t)
   if (why !== undefined) {
     $.ui.toast(why)
     return why
   }
   // A move the guard refuses (the todo moved on meanwhile) starts nothing.
-  // Auto with drafts runs the first as it is: it's the prompt from the start,
-  // so the row shows it before Claude's update comes back.
-  const best = auto && !refine ? t.drafts?.[0]?.prompt : undefined
-  const held = await patchTodo($, t.n, x => ({ ...x, status: 'drafting', isAuto: auto, ...(best !== undefined ? { prompt: best } : {}) }))
+  const held = await patchTodo($, t.n, x => ({ ...x, status: 'drafting', isAuto: auto }))
   if (held !== undefined) return held
-  if (refine) await clearRun($, t.n)
   await patchUi($, u => ({
     ...u,
     expanded: u.expanded.includes(`t${t.n}`) ? u.expanded : [...u.expanded, `t${t.n}`],
     justStopped: u.justStopped.filter(x => x !== t.n),
   }))
-  const drop = await submit($, t, execPrompt(t, await read($, cpuCap), refine, auto))
+  const drop = await submit($, t, execPrompt(t, await read($, cpuCap), auto))
   if (drop === QUEUED) return `Queued #${t.n} ${t.title}: it starts after your next message.`
   if (drop !== undefined) return `#${t.n} didn't start: ${drop}`
   return execNote(t, auto)
@@ -1251,7 +1062,7 @@ export async function haltTodo($: $, t: Todo, to: 'paused' | 'stopped', via: Via
   if (held !== undefined) return held
   if (to === 'stopped') {
     await patchUi($, u => ({ ...u, confirm: null, justStopped: [...u.justStopped.filter(x => x !== t.n), t.n] }))
-    if (via === 'chip') await focus($, `act:${t.n}:refine`)
+    if (via === 'chip') await focus($, `act:${t.n}:exec`)
   } else if (via === 'chip') {
     await focus($, `act:${t.n}:resume`)
   }
@@ -1374,7 +1185,7 @@ export async function takeOver($: $, t: Todo, via: Via = 'chip') {
   const held = await patchTodo($, t.n, x => assign(x, { status: 'stopped', taskId: undefined, runId: undefined, owner: undefined, isAgentGone: true }))
   if (held !== undefined) return held
   await patchUi($, u => ({ ...u, confirm: null, justStopped: [...u.justStopped.filter(x => x !== t.n), t.n] }))
-  if (via === 'chip') await focus($, `act:${t.n}:refine`)
+  if (via === 'chip') await focus($, `act:${t.n}:exec`)
   return say(`#${t.n} taken over: stopped here; its run in the other session isn't stopped`)
 }
 
@@ -1401,15 +1212,11 @@ export async function deleteTodo($: $, t: Todo, via: Via = 'chip') {
 export async function renameTodo($: $, n: number, title: string, via: Via = 'chip') {
   const clean = title.trim()
   const was = (await read($, todos)).find(t => t.n === n)
-  // A new title makes its drafts stale: they go, and it is drafted again.
   const isNew = clean !== '' && was !== undefined && clean !== was.title
-  if (isNew) {
-    await patchTodo($, n, t => assign(t, { title: clean, drafts: undefined }))
-    queueDrafts($, n)
-  }
+  if (isNew) await patchTodo($, n, t => ({ ...t, title: clean }))
   await patchUi($, u => ({ ...u, renaming: null }))
   if (via === 'chip') await focus($, `todo:${n}`)
-  return isNew ? `✎ #${n} renamed ${clean}: its prompts are drafted again` : `#${n} is already called that.`
+  return isNew ? `✎ #${n} renamed ${clean}` : `#${n} is already called that.`
 }
 
 // ✓ Leave: a todo just stopped folds away, and leaves the view if it hides it.
@@ -1496,13 +1303,6 @@ async function expire($: $) {
   if (JSON.stringify(gone) !== JSON.stringify(await read($, expired))) await update($, expired, () => gone)
 }
 
-// What a classic event says the title is now: a hook's new title wins over
-// the one the event arrived with; neither means the session has none.
-async function noteTitle($: $, now: string | undefined) {
-  const t = (now ?? '').trim()
-  if ((await read($, sessionTitle)) !== t) await update($, sessionTitle, () => t)
-}
-
 // Everything the session's state holds that the mod sets up itself. A
 // /clear goes on under a new session id with that state reset and no
 // session.start, so it runs again at classic.SessionStart's `clear`, and
@@ -1515,25 +1315,6 @@ async function boot($: $, options: Options) {
 }
 
 async function setUp($: $, options: Options) {
-  // The drafter: small, cheap and read-only, run in the background and
-  // hidden from the model's own agent listing. Without it (an engine that
-  // refuses the type) drafters spawn as the read-only Explore.
-  try {
-    const { agent } = await $.agent.register({
-      name: 'drafter',
-      description: "Drafts candidate prompts for a todo-pane todo; spawned by the todo plugin only.",
-      prompt:
-        'You draft candidate prompts for a todo in a todo list. You only read: never edit or write files, and never change git state. Follow the task you are given and answer with your drafts as the JSON it asks for.',
-      tools: ['Read', 'Grep', 'Glob'],
-      model: 'haiku',
-      effort: 'low',
-      maxTurns: 12,
-      background: true,
-    })
-    await update($, drafterType, () => agent)
-  } catch {
-    await update($, drafterType, () => 'Explore')
-  }
   let cap = 1
   for (const argv of [['sysctl', '-n', 'hw.ncpu'], ['nproc']]) {
     try {
@@ -1565,7 +1346,7 @@ async function setUp($: $, options: Options) {
   if (typeof found === 'string') {
     await update($, db, () => null)
     await fail($, found)
-    const old = (await read($, legacy)).filter(isTodo)
+    const old = todosIn(await read($, legacy))
     if (old.length > 0) await update($, todos, () => old)
   } else {
     await update($, db, () => found)
@@ -1598,25 +1379,16 @@ const toolFailed = (_: unknown, e: { tool: string }, next: { error: { kind: stri
 })
 
 export const register: Register = (on, options) => {
-  // A drafter's prompt names the session, so its title follows each change:
-  // set at start (a resume brings its old one), and on every prompt, where a
-  // rename or a hook's sessionTitle shows up.
   on('classic.SessionStart', async ($, e, next) => {
     const r = await next(e)
     if (e.source === 'clear') await boot($, options)
-    await noteTitle($, r.sessionTitle ?? e.session_title)
-    return r
-  }).catch((_, e, next) => next(e))
-  on('classic.UserPromptSubmit', async ($, e, next) => {
-    const r = await next(e)
-    await noteTitle($, r.sessionTitle ?? e.session_title)
     return r
   }).catch((_, e, next) => next(e))
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: 'todo',
       description:
-        'Per-directory todos: /todo [add] <title> · /todo exec [auto] <n|title> · /todo auto [<n|title>] · /todo resume|land|pause|stop|refine|restart|reset|delete|takeover|leave|details <n|title> · /todo rename <n> <new title> · /todo show · /todo noshow · /todo help',
+        'Per-directory todos: /todo [add] <title> · /todo exec [auto] <n|title> · /todo auto [<n|title>] · /todo resume|land|pause|stop|restart|reset|delete|takeover|leave|details <n|title> · /todo rename <n> <new title> · /todo show · /todo noshow · /todo help',
     })
     await $.tool.register({
       name: 'update',
@@ -1638,35 +1410,9 @@ export const register: Register = (on, options) => {
       isDeferred: false,
     })
     await $.tool.register({
-      name: 'drafts',
-      description:
-        "Store a todo-pane todo's candidate prompts, best first (3). Called by the todo plugin's drafting subagent only.",
-      inputSchema: {
-        type: 'object',
-        properties: {
-          n: { type: 'integer', description: 'Todo number' },
-          key: { type: 'string', description: 'The key your task gave you, as given' },
-          drafts: {
-            type: 'array',
-            maxItems: 3,
-            items: {
-              type: 'object',
-              properties: {
-                label: { type: 'string', description: 'A short name, at most 5 words' },
-                prompt: { type: 'string', description: 'The full, self-contained prompt' },
-              },
-              required: ['label', 'prompt'],
-            },
-          },
-        },
-        required: ['n', 'drafts'],
-      },
-      isDeferred: false,
-    })
-    await $.tool.register({
       name: 'add',
       description:
-        "Add a todo to this repo's todo-pane backlog (the home directory's outside a repo). Its prompt drafts are written in the background; it can be executed once they are in. Answers the new todo's number and title.",
+        "Add a todo to this repo's todo-pane backlog (the home directory's outside a repo). Its title is all that is stored: executing it settles the rest with the user. Answers the new todo's number and title.",
       inputSchema: {
         type: 'object',
         properties: { title: { type: 'string', description: 'What the todo is, in a few words' } },
@@ -1677,7 +1423,7 @@ export const register: Register = (on, options) => {
     await $.tool.register({
       name: 'delete',
       description:
-        "Delete a todo-pane todo that isn't in flight (prompting, pending, stopped, failed, blocked or done), whether or not it has run. Only the todo goes: a branch or worktree its run left is kept. One in flight (drafting, planning, running, paused, or held in another session) is refused, naming what to do first.",
+        "Delete a todo-pane todo that isn't in flight (pending, stopped, failed, blocked or done), whether or not it has run. Only the todo goes: a branch or worktree its run left is kept. One in flight (drafting, planning, running, paused, or held in another session) is refused, naming what to do first.",
       inputSchema: {
         type: 'object',
         properties: { n: { type: 'integer', description: 'Todo number' } },
@@ -1688,12 +1434,12 @@ export const register: Register = (on, options) => {
     await $.tool.register({
       name: 'exec',
       description:
-        'Fire off a todo-pane todo: queue its exec, which starts once this turn ends. auto (default true) takes its first drafted prompt and runs it with no questions, as ⚡ Auto does; auto false asks the prompt question in the chat, as ▶ Exec does. A todo still prompting (drafts not in yet), in flight, blocked or done is refused with why; retry a prompting one once mcp__todo__list shows it pending.',
+        'Fire off a todo-pane todo: queue its exec, which starts once this turn ends. By default it grills the user in the chat on what the todo needs, then runs it, as ▶ Exec does; auto true, only when the user wants no questions, settles everything on your own best defaults, as ⚡ Auto does. A todo in flight, blocked or done is refused with why.',
       inputSchema: {
         type: 'object',
         properties: {
           n: { type: 'integer', description: 'Todo number' },
-          auto: { type: 'boolean', description: 'Take the first draft and run it without asking (default true)' },
+          auto: { type: 'boolean', description: 'Run it without asking the user anything (default false)' },
         },
         required: ['n'],
       },
@@ -1713,7 +1459,6 @@ export const register: Register = (on, options) => {
       void (async () => {
         if (!(await read($, db)) && !(await read($, fault))) await boot($, options)
         else await sync($)
-        await settlePrompting($)
       })().catch(() => undefined)
       void checkPlaced($).catch(() => undefined)
     })
@@ -1770,7 +1515,7 @@ export const register: Register = (on, options) => {
       const target = (auto ? (rest[0] === 'auto' ? rest.slice(1) : rest.slice(0, -1)) : rest).join(' ')
       if (!auto && target === '') return { text: 'Usage: /todo exec [auto] <n|title>' }
       const t = auto && target === '' ? nextRunnable(await read($, todos)) : await findTodo($, target)
-      if (!t) return { text: auto && target === '' ? noneRunnable(await read($, todos)) : `No todo matches "${target}".` }
+      if (!t) return { text: auto && target === '' ? NONE_PENDING : `No todo matches "${target}".` }
       return { text: queueExec($, t, auto).text }
     }
     if (verb === 'resume') {
@@ -1831,13 +1576,6 @@ export const register: Register = (on, options) => {
 
   // A hook that throws is skipped, and the caller only hears that nothing
   // answered: the mod's own tools say what failed instead.
-  on('tool.call', { tool: 'mcp__todo__drafts' as never }, async ($, e) => storeDrafts($, argsOf(e))).catch(toolFailed)
-
-  // The drafter is the plugin's to spawn, never the model's to pick.
-  on('agent.offer', async ($, e, next) => (e.agent === (await read($, drafterType)) && e.agent !== 'Explore' ? { isOffered: false } : next(e))).catch(
-    (_, e, next) => next(e),
-  )
-
   on('tool.call', { tool: 'mcp__todo__add' as never }, async ($, e) => {
     const { title } = argsOf(e) as { title?: unknown }
     const clean = typeof title === 'string' ? title.trim() : ''
@@ -1863,7 +1601,7 @@ export const register: Register = (on, options) => {
     const { n, auto } = argsOf(e) as { n?: number; auto?: boolean }
     const t = (await read($, todos)).find(x => x.n === n)
     if (!t) return { result: `No todo #${n}.`, isError: true as const }
-    const { text, isQueued } = queueExec($, t, auto !== false)
+    const { text, isQueued } = queueExec($, t, auto === true)
     return isQueued ? { result: `Queued: ${text} It starts once this turn ends.` } : { result: text, isError: true as const }
   }).catch(toolFailed)
 
@@ -1967,8 +1705,6 @@ export const register: Register = (on, options) => {
   on('agent.spawn', async ($, e, next) => {
     const ran = await next(e)
     if (ran.deny !== undefined || !ran.agentId) return ran
-    // A drafting subagent is never a todo's run.
-    if (/^\[todo-drafts:\d+\]/.test(e.description)) return ran
     let n = (await read($, todos)).find(t => t.toolUseIds.includes(e.tool_use_id))?.n
     if (n === undefined && e.parentAgentId) {
       n = (await read($, agents)).find(a => a.agentId === e.parentAgentId)?.todoN
@@ -2017,9 +1753,7 @@ export const register: Register = (on, options) => {
 
   on('turn.complete', async ($, e, next) => {
     const id = e.agentId
-    if (id !== undefined && (await read($, drafters))[id]) {
-      await drafterEnded($, id, e.isAborted || ('reason' in e && e.reason === 'refusal'), e.answer)
-    } else if (id !== undefined) {
+    if (id !== undefined) {
       const node = (await read($, agents)).find(a => a.agentId === id)
       if (node?.status === 'running' && e.isAborted) {
         // Stopped outside the pane (the tasks list, an interrupt): the agent

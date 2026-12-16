@@ -6,8 +6,7 @@ import type { Op } from './db'
 import { CHIP, CHIP_SYMBOL, DISABLED_FILL, DIVIDER, GREYS, MARK, STOP_RED, SUMMARY, type Tone, statusToast, toneColor, toneFocus } from './marks'
 import { TAIL, clampLines, headParts } from './pane'
 import { type Chip, movesFrom } from './moves'
-import { execPrompt } from './protocol'
-import { HELP, NONE_PENDING, TODO_VERBS, VERBS, fireBlock, fireTarget, stillPrompting } from './register'
+import { HELP, NONE_PENDING, TODO_VERBS, VERBS, fireBlock, fireTarget } from './register'
 import { TABLE } from './transitions'
 
 const PANE = {
@@ -345,7 +344,7 @@ test('M2: Exec submits the exec protocol and marks the todo drafting', async ($,
   await ui.unmount()
 })
 
-test('Auto drafts the one best prompt and runs it with no questions, planning multi-step work on defaults', async ($, on) => {
+test('Auto settles the prompt itself and runs it with no questions, planning multi-step work on defaults', async ($, on) => {
   const submitted: string[] = []
   engine(on, submitted)
   await start($)
@@ -361,7 +360,7 @@ test('Auto drafts the one best prompt and runs it with no questions, planning mu
 
   const [auto, asked] = submitted as [string, string]
   expect(auto).toContain('Execute todo #1 "Fix kitty tab titles" in auto mode')
-  expect(auto).toContain('single best prompt')
+  expect(auto).toContain("don't call the grill-me skill")
   expect(auto).toContain('mcp__todo__update {n: 1, prompt:')
   expect(auto).toContain('isolation: "worktree"')
   expect(auto).toContain('best-effort default')
@@ -373,37 +372,25 @@ test('Auto drafts the one best prompt and runs it with no questions, planning mu
   await ui.unmount()
 })
 
-test('a fired todo never says "no prompt yet": Auto stores its first draft as the prompt, and the hint names the mode', async ($, on) => {
+test('a fired todo never says "no prompt yet": the hint says whether the chat asks or settles it alone', async ($, on) => {
   const submitted: string[] = []
-  const db = seeded([
-    aTodo(1, 'Fix kitty tab titles', { drafts: DRAFTS }),
-    aTodo(2, 'Count md files', { drafts: DRAFTS }),
-    aTodo(3, 'Tidy the docs'),
-  ])
+  const db = seeded([aTodo(1, 'Fix kitty tab titles'), aTodo(2, 'Count md files')])
   engine(on, submitted, undefined, false, { db })
   mock.clock(on, { now: 1000 })
   await start($)
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  for (const n of [1, 2, 3]) await ui.press({ key: `todo:${n}` })
+  for (const n of [1, 2]) await ui.press({ key: `todo:${n}` })
+  expect(await ui.find({ type: 'Text', text: ' no prompt yet: ▶ Exec grills you first' })).toBeDefined()
   await ui.press({ key: 'act:1:auto' })
+  expect(await ui.find({ type: 'Text', text: 'settling the prompt…' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'answer the questions in the chat…' })).toBeUndefined()
   await ui.press({ key: 'act:2:exec' })
-  await ui.press({ key: 'act:3:auto' })
-  expect(submitted).toHaveLength(3)
-
-  // Auto with drafts takes the first at once: it's the prompt from the start.
-  expect(todoAt(db, 1)).toMatchObject({ status: 'drafting', prompt: DRAFTS[0]?.prompt, isAuto: true })
-  expect(await ui.find({ type: 'Text', text: /Set the kitty tab title from the session name/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: 'starting with the first draft…' })).toBeDefined()
-  // Plain Exec asks: no prompt stored yet, and the hint says so.
-  expect(todoAt(db, 2).prompt).toBeUndefined()
-  expect(await ui.find({ type: 'Text', text: 'answer the prompt question in the chat…' })).toBeDefined()
+  expect(submitted).toHaveLength(2)
+  expect(await ui.find({ type: 'Text', text: 'answer the questions in the chat…' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: ' prompt being settled in the chat…' })).toBeDefined()
-  // Auto without drafts: Claude drafts it, with no question to answer.
-  expect(todoAt(db, 3).prompt).toBeUndefined()
-  expect(await ui.find({ type: 'Text', text: 'drafting the prompt…' })).toBeDefined()
-
+  expect(todoAt(db, 1)).toMatchObject({ status: 'drafting', isAuto: true })
+  expect(todoAt(db, 2)).toMatchObject({ status: 'drafting', isAuto: false })
   expect(await ui.find({ type: 'Text', text: /no prompt yet/ })).toBeUndefined()
-  expect(await ui.find({ type: 'Text', text: /Exec drafts one|Exec asks, / })).toBeUndefined()
   await ui.unmount()
 })
 
@@ -513,7 +500,7 @@ test('M5: Stop asks first, keeps the todo, and offers what next', async ($, on) 
   await ui.press({ key: 'act:1:stopyes' })
   expect(stopped).toEqual(['ag1'])
   expect(await ui.find({ type: 'Button', key: 'todo:1' })).toBeDefined()
-  expect(await ui.find({ type: 'Button', key: 'act:1:refine' })).toBeDefined()
+  expect(await ui.find({ type: 'Button', key: 'act:1:exec' })).toBeDefined()
   expect(await ui.find({ type: 'Button', key: 'act:1:leave' })).toBeDefined()
   await ui.unmount()
 })
@@ -761,7 +748,7 @@ test("another session's running todo offers Take over, which stops it here", asy
   expect(t.status).toBe('stopped')
   expect(t.taskId).toBeUndefined()
   expect(t.owner).toBeUndefined()
-  expect(await ui.find({ type: 'Button', key: 'act:1:refine' })).toBeDefined()
+  expect(await ui.find({ type: 'Button', key: 'act:1:exec' })).toBeDefined()
   await ui.unmount()
 })
 
@@ -853,7 +840,7 @@ test('in the tree an arrow key walks the ring like Tab, even when the tree is ta
   for (let i = 0; i < 20; i++) await arrow(-1)
   expect(await lit(ui, 'view:running')).toBe(true)
   // The header's toggles come first, then 🔥 Fire, then add, then the list.
-  for (const key of ['view:prompting', 'view:pending', 'view:failed', 'view:paused', 'view:stopped', 'view:blocked', 'view:done', 'view:all', 'fire', 'add', 'todo:1']) {
+  for (const key of ['view:pending', 'view:failed', 'view:paused', 'view:stopped', 'view:blocked', 'view:done', 'view:all', 'fire', 'add', 'todo:1']) {
     await arrow(1)
     expect(await lit(ui, key)).toBe(true)
   }
@@ -1053,7 +1040,7 @@ test('/todo exec auto runs a named todo with the keyword before or after it, or 
   const clock = mock.clock(on, { now: 1000 })
   await start($)
   // No target: the lowest-numbered pending todo, skipping a lower stopped one.
-  expect((await todo($, 'exec auto')).text).toBe('Auto-executing #3 Count md files: Claude drafts the prompt and launches it, no questions asked.')
+  expect((await todo($, 'exec auto')).text).toBe('Auto-executing #3 Count md files: Claude settles what it leaves open and launches it, no questions asked.')
   await clock.settle()
   expect(submitted.at(-1)).toContain('Execute todo #3 "Count md files" in auto mode')
   expect(todoAt(db, 3).status).toBe('drafting')
@@ -1289,13 +1276,11 @@ test('🔥 Fire is dimmed while the running agents fill the cap, and a press say
 // press (fireNext) read the one fireTarget answer, so the chip is dimmed
 // exactly when a press would only toast why, and launches what it names.
 test('🔥 Fire is dimmed whenever nothing is fireable, and its look and press read one answer', async ($, on) => {
-  const prompting = `No pending todo to run. ${stillPrompting(3)}`
   const busy = [1, 2].map(i => agentNode(`a${i}`, 1))
   const stopped = aTodo(4, 'Stopped', { status: 'stopped', hasRun: true })
   const cases: [string, Todo[], AgentNode[], string | number][] = [
     ['no todos', [], [], NONE_PENDING],
     ['all running or done', [running(1, 'Busy'), aTodo(2, 'Finished', { status: 'done', hasRun: true })], busy.slice(0, 1), NONE_PENDING],
-    ['only prompting', [aTodo(3, 'Drafting', { status: 'prompting' })], [], prompting],
     ['stopped and failed, which only Exec restarts', [stopped, aTodo(5, 'Broke', { status: 'failed', hasRun: true })], [], NONE_PENDING],
     ['the cap reached', [aTodo(6, 'Waiting')], busy, 'The agent cap is reached (2 of 2 running).'],
     ['a pending one under the cap', [stopped, aTodo(8, 'Later'), aTodo(7, 'Waiting')], busy.slice(0, 1), 7],
@@ -1345,7 +1330,7 @@ test('the status line counts todos by status and clears with the last one', asyn
   const { statuses } = engine(on, [], undefined, true, { unplaced: 'the terminal is too narrow' })
   await start($)
   await todo($, 'add One')
-  expect(statuses.at(-1)).toBe('todo ▶0 ◔0 ●1 ✗0 ⏸0 ■0 ⊘0 ✓0')
+  expect(statuses.at(-1)).toBe('todo ▶0 ●1 ✗0 ⏸0 ■0 ⊘0 ✓0')
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   await ui.press({ key: 'act:1:delete' })
   await ui.press({ key: 'act:1:deleteyes' })
@@ -1379,13 +1364,13 @@ test('open: a placed pane counts in its header and clears the status line; an un
   // Never both: the status line said nothing while the header counted.
   expect(statuses.filter(x => x !== undefined)).toEqual([])
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect((await headerMarks(ui)).map(m => m.text)).toEqual(['▶0', '◔0', '●1', '✗0', '⏸0', '■0', '⊘0', '✓0'])
+  expect((await headerMarks(ui)).map(m => m.text)).toEqual(['▶0', '●1', '✗0', '⏸0', '■0', '⊘0', '✓0'])
   await ui.unmount()
 
   where.unplaced = 'the terminal is too narrow'
   await start($)
   await clock.settle()
-  expect(statuses.at(-1)).toBe('todo ▶0 ◔0 ●1 ✗0 ⏸0 ■0 ⊘0 ✓0')
+  expect(statuses.at(-1)).toBe('todo ▶0 ●1 ✗0 ⏸0 ■0 ⊘0 ✓0')
 })
 
 // The header row as drawn: the pane's first child.
@@ -1447,37 +1432,14 @@ const boxesIn = (n: unknown): Found[] => {
   return [...(f.type === 'Box' ? [f] : []), ...(f.children ?? []).flatMap(boxesIn)]
 }
 
-test('the header draws no session title; the title still follows each change, for the drafter\'s prompt', async ($, on) => {
-  const { clock, spawns } = drafterEngine(on)
-  // The settings hooks beneath: none at start, one names the session on a prompt.
+test('the header draws no session title', async ($, on) => {
+  engine(on, [])
   on('classic.SessionStart', () => ({}))
-  on('classic.UserPromptSubmit', (_, e) => (e.prompt === 'name it' ? { sessionTitle: 'Named by a hook' } : {}))
   await start($)
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-
   await $.classic.SessionStart({ source: 'resume', session_title: 'Fix the pane' })
   expect(textsIn(await headerOf(ui)).some(t => t.includes('Fix the pane'))).toBe(false)
   expect(await ui.find({ type: 'Text', text: /Fix the pane/ })).toBeUndefined()
-  await todo($, 'add First')
-  await clock.settle()
-  expect(spawns.at(-1)?.prompt).toContain('Session: Fix the pane')
-
-  // A rename reaches the next prompt's event; a hook's title wins over it.
-  await $.classic.UserPromptSubmit({ prompt: 'hi', session_title: 'Renamed' })
-  await todo($, 'add Second')
-  await clock.settle()
-  expect(spawns.at(-1)?.prompt).toContain('Session: Renamed')
-  await $.classic.UserPromptSubmit({ prompt: 'name it', session_title: 'Renamed' })
-  expect(await ui.find({ type: 'Text', text: /Named by a hook/ })).toBeUndefined()
-  await todo($, 'add Third')
-  await clock.settle()
-  expect(spawns.at(-1)?.prompt).toContain('Session: Named by a hook')
-
-  // A fresh session with no title clears it.
-  await $.classic.SessionStart({ source: 'startup' })
-  await todo($, 'add Fourth')
-  await clock.settle()
-  expect(spawns.at(-1)?.prompt).toContain('Session: (untitled)')
   await ui.unmount()
 })
 
@@ -1592,9 +1554,9 @@ test('noshow hands the counts to the status line, and show takes them back', asy
   await todo($, 'add One')
   expect(statuses.at(-1)).toBeUndefined()
   await todo($, 'noshow')
-  expect(statuses.at(-1)).toBe('todo ▶0 ◔0 ●1 ✗0 ⏸0 ■0 ⊘0 ✓0')
+  expect(statuses.at(-1)).toBe('todo ▶0 ●1 ✗0 ⏸0 ■0 ⊘0 ✓0')
   await todo($, 'add Two')
-  expect(statuses.at(-1)).toBe('todo ▶0 ◔0 ●2 ✗0 ⏸0 ■0 ⊘0 ✓0')
+  expect(statuses.at(-1)).toBe('todo ▶0 ●2 ✗0 ⏸0 ■0 ⊘0 ✓0')
   await todo($, 'show')
   await clock.settle()
   expect(statuses.at(-1)).toBeUndefined()
@@ -1610,7 +1572,7 @@ test('closing the pane with its × hands the counts to the status line; drawing 
   // so the engine just forgets the pane, as the × leaves it: the next tick sees.
   isOpen.delete('todo')
   await clock.advance(2000)
-  expect(statuses.at(-1)).toBe('todo ▶0 ◔0 ●1 ✗0 ⏸0 ■0 ⊘0 ✓0')
+  expect(statuses.at(-1)).toBe('todo ▶0 ●1 ✗0 ⏸0 ■0 ⊘0 ✓0')
   // The person opens it again: its render takes the counts back.
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   await clock.advance(1)
@@ -1628,7 +1590,7 @@ test('a narrower terminal that unseats the pane hands the counts to the status l
   expect(statuses.at(-1)).toBeUndefined()
   where.unplaced = 'the terminal is too narrow'
   await clock.advance(2000)
-  expect(statuses.at(-1)).toBe('todo ▶0 ◔0 ●1 ✗0 ⏸0 ■0 ⊘0 ✓0')
+  expect(statuses.at(-1)).toBe('todo ▶0 ●1 ✗0 ⏸0 ■0 ⊘0 ✓0')
   // Widened: the pane is drawn again.
   delete where.unplaced
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
@@ -1646,7 +1608,7 @@ test('the dialog covers the header, so the status line counts until it closes', 
   await todo($, 'add One')
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   await ui.press({ key: 'act:1:details' })
-  expect(statuses.at(-1)).toBe('todo ▶0 ◔0 ●1 ✗0 ⏸0 ■0 ⊘0 ✓0')
+  expect(statuses.at(-1)).toBe('todo ▶0 ●1 ✗0 ⏸0 ■0 ⊘0 ✓0')
   await ui.unmount()
   const blurred = await $.ui.mount({ ...PANE, props: { ...PANE.props, isFocused: false }, surface: 'terminal' })
   await clock.advance(1)
@@ -1662,23 +1624,21 @@ test('the header, the status line and the rows draw the same marks in the same o
     aTodo(4, 'Finished', { status: 'done', hasRun: true, doneAt: 1000 }),
     aTodo(5, 'Later'),
     aTodo(6, 'Also later'),
-    // Another session's drafter is still writing its prompts.
-    aTodo(7, 'Being prompted', { status: 'prompting', owner: 's2', promptingAt: 1000 }),
   ])
   const { statuses } = engine(on, [], undefined, false, { db, unplaced: 'the terminal is too narrow' })
   const clock = mock.clock(on, { now: 1000 })
   await start($)
   await clock.settle()
   const line = statuses.at(-1)
-  expect(line).toBe('todo ▶1 ◔1 ●2 ✗0 ⏸1 ■1 ⊘0 ✓1')
+  expect(line).toBe('todo ▶1 ●2 ✗0 ⏸1 ■1 ⊘0 ✓1')
 
   const ui = await mountAll($)
   const header = await headerMarks(ui)
   expect(`todo ${header.map(m => m.text).join(' ')}`).toBe(line)
-  expect(header.map(m => m.color)).toEqual(['#55f155', '#5555f1', '#8b919c', '#f1a355', '#f1f155', STOP_RED, '#f155a3', '#a355f1'])
+  expect(header.map(m => m.color)).toEqual(['#55f155', '#8b919c', '#f1a355', '#f1f155', STOP_RED, '#f155a3', '#a355f1'])
   expect(header.map(m => m.color)).toEqual(SUMMARY.map(s => MARK[s].color))
   // Each row's glyph is its status's mark; a running row spins in its color.
-  for (const [n, s] of [[2, 'paused'], [3, 'stopped'], [4, 'done'], [5, 'pending'], [7, 'prompting']] as const) {
+  for (const [n, s] of [[2, 'paused'], [3, 'stopped'], [4, 'done'], [5, 'pending']] as const) {
     const row = await ui.find({ type: 'Button', key: `todo:${n}` })
     expect(JSON.stringify(row?.children)).toContain(JSON.stringify(MARK[s].color))
     // The header line is the todo's only line: ▸, #N and title, the mark at its right end.
@@ -1716,12 +1676,12 @@ test('the default view shows running (drafting and planning too), pending, faile
   await start($)
   await clock.settle()
   // The status line counts every todo, whatever the pane shows.
-  expect(statuses.at(-1)).toBe('todo ▶3 ◔0 ●1 ✗1 ⏸1 ■1 ⊘0 ✓1')
+  expect(statuses.at(-1)).toBe('todo ▶3 ●1 ✗1 ⏸1 ■1 ⊘0 ✓1')
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   // Paused #6 and stopped #7 are unfinished work, so they're drawn; done #1 isn't.
   expect(await rowsDrawn(ui)).toEqual([2, 3, 4, 5, 6, 7, 8])
   const marks = await headerMarks(ui)
-  expect(marks.map(m => `${m.text}${m.isLit ? '' : ' hidden'}`)).toEqual(['▶3', '◔0', '●1', '✗1', '⏸1', '■1', '⊘0', '✓1 hidden'])
+  expect(marks.map(m => `${m.text}${m.isLit ? '' : ' hidden'}`)).toEqual(['▶3', '●1', '✗1', '⏸1', '■1', '⊘0', '✓1 hidden'])
   // A hidden view's toggle is dim and struck through, in its own color.
   const struck = (await ui.find({ type: 'Button', key: 'view:done' })) as Drawn | undefined
   expect(JSON.stringify(struck?.children)).toContain('"strikethrough":true')
@@ -1760,7 +1720,7 @@ test('each status toggle shows or hides its todos, done sorts last, and the last
   // Pressed from none, it puts the default view back, paused and stopped in it.
   await ui.press({ key: 'view:all' })
   expect(await rowsDrawn(ui)).toEqual([2, 3, 4, 5, 6, 7, 8])
-  expect((await headerMarks(ui)).map(m => m.isLit)).toEqual([true, true, true, true, true, true, true, false])
+  expect((await headerMarks(ui)).map(m => m.isLit)).toEqual([true, true, true, true, true, true, false])
   expect((await ui.find({ type: 'Button', key: 'view:all' }))?.props['label']).toBe('all')
   // And round again: all, none, default.
   await ui.press({ key: 'view:all' })
@@ -1821,7 +1781,7 @@ test('a todo in hand stays in a view that hides its status: paused under the rin
   await ui.press({ key: 'todo:2' })
   await ui.press({ key: 'act:2:stop' })
   await ui.press({ key: 'act:2:stopyes' })
-  // The ring moved to #2's Refine: #1 leaves the view, #2 stays until Leave.
+  // The ring moved to #2's Exec: #1 leaves the view, #2 stays until Leave.
   expect(await rowsDrawn(ui)).toEqual([2])
   // Just stopped: Leave joins its one row of actions (no extra line asks what next).
   expect(await ui.find({ type: 'Button', key: 'act:2:leave' })).toBeDefined()
@@ -1902,18 +1862,7 @@ test('from the none view, lighting one status shows just that status, and none o
 type Lead = Todo['status'] | 'removed' | 'browser' | { confirm: string[] }
 type StateRow = { state: string; todo: (n: number) => Todo; before?: string[]; chips: Record<string, Lead> }
 
-// A todo another session's drafter is still prompting, started far ahead of
-// the test clock, so the sync tick never counts it stuck mid-table.
-const prompting = (n: number, title: string) => aTodo(n, title, { status: 'prompting', owner: 'other', promptingAt: Date.now() })
-
 const BY_STATE: StateRow[] = [
-  {
-    // Exec and Auto are left out until its drafts arrive.
-    state: 'prompting',
-    todo: n => prompting(n, 'Prompting'),
-    chips: { rename: 'prompting', delete: { confirm: ['deleteyes', 'cancel'] }, details: 'browser' },
-  },
-  { state: 'prompting, confirming Delete', todo: n => prompting(n, 'Prompting'), before: ['delete'], chips: { deleteyes: 'removed', cancel: 'prompting' } },
   {
     state: 'pending, never ran',
     todo: n => aTodo(n, 'Waiting'),
@@ -1947,12 +1896,12 @@ const BY_STATE: StateRow[] = [
     state: 'stopped, right after a Stop',
     todo: n => running(n, 'Halted'),
     before: ['stop', 'stopyes'],
-    chips: { refine: 'drafting', restart: 'drafting', delete: { confirm: ['deleteyes', 'cancel'] }, details: 'browser', resume: 'drafting', leave: 'stopped' },
+    chips: { exec: 'drafting', restart: 'drafting', delete: { confirm: ['deleteyes', 'cancel'] }, details: 'browser', resume: 'drafting', leave: 'stopped' },
   },
   {
     state: 'stopped, nothing to pick up',
     todo: n => aTodo(n, 'Halted', { status: 'stopped', hasRun: true }),
-    chips: { refine: 'drafting', restart: 'drafting', delete: { confirm: ['deleteyes', 'cancel'] }, details: 'browser' },
+    chips: { exec: 'drafting', restart: 'drafting', delete: { confirm: ['deleteyes', 'cancel'] }, details: 'browser' },
   },
   {
     state: 'stopped, confirming Delete',
@@ -1963,12 +1912,12 @@ const BY_STATE: StateRow[] = [
   {
     state: 'stopped, its agent kept',
     todo: n => aTodo(n, 'Halted', { status: 'stopped', hasRun: true, mode: 'agent', taskId: `ag${n}` }),
-    chips: { refine: 'drafting', restart: 'drafting', delete: { confirm: ['deleteyes', 'cancel'] }, details: 'browser', resume: 'drafting' },
+    chips: { exec: 'drafting', restart: 'drafting', delete: { confirm: ['deleteyes', 'cancel'] }, details: 'browser', resume: 'drafting' },
   },
   {
     state: 'failed',
     todo: n => aTodo(n, 'Broke', { status: 'failed', hasRun: true, mode: 'agent', taskId: `ag${n}` }),
-    chips: { refine: 'drafting', restart: 'drafting', delete: { confirm: ['deleteyes', 'cancel'] }, details: 'browser', resume: 'drafting' },
+    chips: { exec: 'drafting', restart: 'drafting', delete: { confirm: ['deleteyes', 'cancel'] }, details: 'browser', resume: 'drafting' },
   },
   {
     state: 'failed, confirming Delete',
@@ -2199,11 +2148,11 @@ test('Pause, Resume and Stop of a lone Agent write the todo, its agent and its o
   expect(stopped).toEqual(['ag1', 'ag1'])
   expect(todoAt(db, 1).status).toBe('stopped')
   expect(agentAt(db, 'ag1').status).toBe('stopped')
-  expect(await isLit(ui, 'act:1:refine')).toBe(true)
+  expect(await isLit(ui, 'act:1:exec')).toBe(true)
 
   // Leave stopped folds the todo away.
   await ui.press({ key: 'act:1:leave' })
-  expect(await ui.find({ type: 'Button', key: 'act:1:refine' })).toBeUndefined()
+  expect(await ui.find({ type: 'Button', key: 'act:1:exec' })).toBeUndefined()
   await ui.unmount()
 })
 
@@ -2239,23 +2188,20 @@ test("resuming a Workflow marks its interrupted agents stopped, as the run respa
   await ui.unmount()
 })
 
-test('Refine clears the old run from the database and asks for a refined prompt', async ($, on) => {
+test('Exec on a stopped todo grills again from its title, its last prompt as background, keeping its record', async ($, on) => {
   const submitted: string[] = []
-  const db = seeded(
-    [aTodo(1, 'Count', { status: 'stopped', hasRun: true, mode: 'agent', taskId: 'ag1', prompt: 'count the md files' })],
-    [agentNode('ag1', 1, { status: 'stopped' })],
-    [callRow('c1', 'ag1')],
-  )
+  const db = seeded([aTodo(1, 'Count md files', { status: 'stopped', hasRun: true, prompt: 'count them all' })], [agentNode('ag1', 1, { status: 'stopped' })], [callRow('c1', 'ag1')])
   engine(on, submitted, undefined, true, { db })
   await start($)
   const ui = await mountAll($)
   await ui.press({ key: 'todo:1' })
-  await ui.press({ key: 'act:1:refine' })
-  expect(db.agents['ag1']).toBeUndefined()
-  expect(db.calls['c1']).toBeUndefined()
+  await ui.press({ key: 'act:1:exec' })
   expect(todoAt(db, 1)).toMatchObject({ status: 'drafting', owner: 's1' })
-  expect(submitted.at(-1)).toContain('Refine the current prompt below')
-  expect(submitted.at(-1)).toContain('Current prompt: count the md files')
+  expect(submitted.at(-1)).toContain('{skill: "grill-me", args: "Count md files"}')
+  expect(submitted.at(-1)).toContain('background for the interview, not settled decisions. count them all')
+  // The interview may yet be dismissed: what it did is still there to browse.
+  expect(db.agents['ag1']).toBeDefined()
+  expect(db.calls['c1']).toBeDefined()
   await ui.unmount()
 })
 
@@ -2324,7 +2270,7 @@ test('Take over stops the other session\'s agents here and cancelling it puts th
   await ui.press({ key: 'act:1:takeyes' })
   expect(agentAt(db, 'ag1').status).toBe('stopped')
   expect(todoAt(db, 1).status).toBe('stopped')
-  expect(await isLit(ui, 'act:1:refine')).toBe(true)
+  expect(await isLit(ui, 'act:1:exec')).toBe(true)
   await ui.unmount()
 })
 
@@ -2385,7 +2331,7 @@ test('a stopped, failed or done todo can be deleted, a just-stopped one keeping 
   await ui.press({ key: 'todo:1' })
   await ui.press({ key: 'act:1:stop' })
   await ui.press({ key: 'act:1:stopyes' })
-  expect(await chipsOf(1)).toEqual(['resume', 'refine', 'restart', 'leave', 'delete', 'details'])
+  expect(await chipsOf(1)).toEqual(['resume', 'exec', 'restart', 'leave', 'delete', 'details'])
   await ui.press({ key: 'act:1:delete' })
   expect(await chipsOf(1)).toEqual(['deleteyes', 'cancel'])
   expect(await isLit(ui, 'act:1:cancel')).toBe(true)
@@ -2393,7 +2339,7 @@ test('a stopped, failed or done todo can be deleted, a just-stopped one keeping 
   expect(db.todos['/proj']?.[1]).toBeUndefined()
   // Stopped earlier, by its chip.
   await ui.press({ key: 'todo:4' })
-  expect(await chipsOf(4)).toEqual(['refine', 'restart', 'delete', 'details'])
+  expect(await chipsOf(4)).toEqual(['exec', 'restart', 'delete', 'details'])
   await ui.press({ key: 'act:4:delete' })
   await ui.press({ key: 'act:4:deleteyes' })
   expect(db.todos['/proj']?.[4]).toBeUndefined()
@@ -2508,370 +2454,94 @@ test('mcp__todo__delete removes a todo at rest, run or not, and refuses one in f
   expect(await $.tool.call({ tool: 'mcp__todo__delete', n: 9 } as never)).toMatchObject({ result: 'No todo #9.', isError: true })
 })
 
-test('mcp__todo__exec queues an auto exec from a timer, as /todo exec auto does, and refuses what /todo exec refuses', async ($, on) => {
+test('mcp__todo__exec queues an exec from a timer, grilling unless auto is asked for, and refuses what /todo exec refuses', async ($, on) => {
   const submitted: string[] = []
-  const db = seeded([
-    aTodo(1, 'Count md files', { drafts: DRAFTS }),
-    aTodo(2, 'Still drafting', { status: 'prompting' }),
-    aTodo(3, 'Fix kitty tab titles'),
-  ])
+  const db = seeded([aTodo(1, 'Count md files'), aTodo(2, 'Finished', { status: 'done', hasRun: true, doneAt: 1000 }), aTodo(3, 'Fix kitty tab titles')])
   engine(on, submitted, undefined, false, { db })
   const clock = mock.clock(on, { now: 1000 })
   await start($)
   const r = await $.tool.call({ tool: 'mcp__todo__exec', n: 1 } as never)
   expect(r.isError).toBeFalsy()
-  expect(String(r.result)).toMatch(/^Queued: Auto-executing #1 Count md files: Claude takes the best drafted prompt/)
+  expect(String(r.result)).toMatch(/^Queued: Executing #1 Count md files: answer the questions in the chat/)
   // Nothing submitted inside the tool's own hook: the exec waits on a timer.
   expect(submitted).toHaveLength(0)
   await clock.settle()
-  expect(submitted.at(-1)).toContain('Execute todo #1 "Count md files" in auto mode')
-  expect(todoAt(db, 1)).toMatchObject({ status: 'drafting', isAuto: true, prompt: DRAFTS[0]?.prompt })
-  // auto false is ▶ Exec: Claude asks the prompt question.
-  expect(String((await $.tool.call({ tool: 'mcp__todo__exec', n: 3, auto: false } as never)).result)).toContain('Executing #3')
+  expect(submitted.at(-1)).toContain('{skill: "grill-me", args: "Count md files"}')
+  expect(todoAt(db, 1)).toMatchObject({ status: 'drafting', isAuto: false })
+  expect(String((await $.tool.call({ tool: 'mcp__todo__exec', n: 3, auto: true } as never)).result)).toContain('Auto-executing #3')
   await clock.settle()
-  expect(todoAt(db, 3)).toMatchObject({ status: 'drafting', isAuto: false })
+  expect(submitted.at(-1)).toContain('Execute todo #3 "Fix kitty tab titles" in auto mode')
+  expect(todoAt(db, 3)).toMatchObject({ status: 'drafting', isAuto: true })
   expect(submitted).toHaveLength(2)
-  // Refused as /todo exec refuses: still prompting, already in flight, unknown.
-  expect(await $.tool.call({ tool: 'mcp__todo__exec', n: 2 } as never)).toMatchObject({ result: (await todo($, 'exec auto 2')).text, isError: true })
+  // Refused as /todo exec refuses: done, already in flight, unknown.
+  expect(await $.tool.call({ tool: 'mcp__todo__exec', n: 2 } as never)).toMatchObject({ result: (await todo($, 'exec 2')).text, isError: true })
   expect(await $.tool.call({ tool: 'mcp__todo__exec', n: 1 } as never)).toMatchObject({ result: '#1 is drafting.', isError: true })
   expect(await $.tool.call({ tool: 'mcp__todo__exec', n: 9 } as never)).toMatchObject({ result: 'No todo #9.', isError: true })
   await clock.settle()
   expect(submitted).toHaveLength(2)
-  expect(todoAt(db, 2).status).toBe('prompting')
 })
 
-// ---------- prompt drafts ----------
+// ---------- settling the prompt ----------
 
-// The spawn as the engine raises it: the Agent tool spells the type subagent_type.
-type Spawned = { prompt: string; description?: string; subagentType?: string; subagent_type?: string; model?: string }
-// The engine beneath the drafter: it registers the plugin's agent type, and
-// each spawn starts dr1, dr2, … (or is refused while `deny` is set). The
-// test's engine hands a plugin's spawn no id, so the agent list names them.
-function drafterEngine(on: Parameters<TestBody>[1], where: Where = {}) {
+test("Exec hands the todo's text as typed to the grill-me skill, and launches only on the interview's confirmation", async ($, on) => {
   const submitted: string[] = []
-  const toasts: string[] = []
-  const got = engine(on, submitted, undefined, false, { toasts, ...where })
-  const clock = mock.clock(on, { now: 1000 })
-  const registered: Record<string, unknown>[] = []
-  const spawns: Spawned[] = []
-  const gate = { deny: undefined as string | undefined }
-  on('agent.register', (_, e) => (registered.push(e as never), { value: { agent: `todo:${e.name}` } }) as never)
-  on('agent.spawn', (_, e) => {
-    spawns.push(e)
-    return gate.deny === undefined ? { model: 'haiku', agentId: `dr${spawns.length}` } : { deny: gate.deny }
-  })
-  on('agent.offer', () => ({ isOffered: true }))
-  on('agent.list', () => ({
-    value: spawns.map((s, i) => ({ id: `dr${i + 1}`, description: s.description ?? '', type: 'todo:drafter', status: 'running' })),
-  }) as never)
-  return { ...got, submitted, toasts, clock, registered, spawns, gate }
-}
-
-const DRAFTS = [
-  { label: 'Fix the tab title', prompt: 'Set the kitty tab title from the session name in hooks/title.ts.' },
-  { label: 'Add a title test', prompt: 'Cover the kitty tab title with a test.' },
-  { label: 'Document it', prompt: 'Explain kitty tab titles in the README.' },
-]
-// A drafter's call, from its own loop, under the key its launch gave it.
-const storeDrafts = ($: T$, n: number, key: string, drafts = DRAFTS) =>
-  $.tool.call({ tool: 'mcp__todo__drafts', n, key, drafts, agentId: `drafter-${key}` } as never)
-
-test('adding a todo spawns a small read-only drafter in the background, whose drafts are stored and never linked as its run', async ($, on) => {
-  const { db, clock, registered, spawns, submitted } = drafterEngine(on)
-  on('tool.call', { tool: 'Agent' }, () => ({ result: { status: 'async_launched', agentId: 'dr1' } }))
-  on('tool.call', { tool: 'Bash' }, () => ({ result: { stdout: 'hooks/title.ts', stderr: '' }, text: 'hooks/title.ts' }))
+  engine(on, submitted)
   await start($)
-  const added = await todo($, 'add Fix kitty tab titles')
-  // Adding answers before any drafter starts.
-  expect(added.text).toBe('Added #1 Fix kitty tab titles')
-  expect(spawns).toHaveLength(0)
-  await clock.settle()
-
-  expect(registered[0]).toMatchObject({ name: 'drafter', model: 'haiku', tools: ['Read', 'Grep', 'Glob'] })
-  expect(spawns).toHaveLength(1)
-  expect(spawns[0]).toMatchObject({ model: 'haiku', description: '[todo-drafts:1] Draft prompts for #1' })
-  expect(spawns[0]?.subagentType ?? spawns[0]?.subagent_type).toBe('todo:drafter')
-  expect(spawns[0]?.prompt).toContain('only this JSON object')
-  expect(spawns[0]?.prompt).toContain('{"n": 1, "key": "1.1", "drafts": [')
-  expect(spawns[0]?.prompt).toContain('read-only')
-
-  // Its spawn and its own calls never touch the todo or its subtasks.
-  await $.tool.call({ tool: 'Agent', tool_use_id: 'tuD', description: '[todo-drafts:1] Draft prompts for #1', prompt: 'p' } as never)
-  await $.tool.call({ tool: 'Bash', tool_use_id: 'g1', command: 'grep -rl title', agentId: 'dr1' } as never)
-  // Its drafts come back as its answer (a fence around the JSON is fine).
-  await turnDone($, 'dr1', '```json\n' + JSON.stringify({ n: 1, key: '1.1', drafts: DRAFTS }) + '\n```')
-  expect(todoAt(db, 1)).toMatchObject({ status: 'pending', drafts: DRAFTS, toolUseIds: [], hasRun: false })
-  expect(todoAt(db, 1).prompt).toBeUndefined()
-  expect(Object.keys(db.agents)).toHaveLength(0)
-  expect(Object.keys(db.calls)).toHaveLength(0)
-  expect(todoAt(db, 1)).toMatchObject({ status: 'pending', toolUseIds: [], drafts: DRAFTS })
-
-  // Level 1 hints that they're ready.
-  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: ' 3 drafts: ▶ Exec asks, ⚡/🔥 take the 1st' })).toBeDefined()
-  // Its drafts are its prompt's stand-in: no "no prompt yet" beside them.
-  expect(await ui.find({ type: 'Text', text: /no prompt yet/ })).toBeUndefined()
-  expect(submitted).toHaveLength(0)
-  await ui.unmount()
-
-  // The drafter is the plugin's to spawn, never offered to the model; other types are.
-  const offer = (agent: string) => $.agent.offer({ agent, description: 'd', source: 'plugin', provider: { plugin: 'todo', tier: 'user' } } as never)
-  expect(await offer('todo:drafter')).toMatchObject({ isOffered: false })
-  expect(await offer('Explore')).toMatchObject({ isOffered: true })
-
-  // A bad call stores nothing.
-  expect(await $.tool.call({ tool: 'mcp__todo__drafts', n: 9, drafts: DRAFTS } as never)).toMatchObject({ isError: true })
-  expect(await $.tool.call({ tool: 'mcp__todo__drafts', n: 1, drafts: [{ label: '' }] } as never)).toMatchObject({ isError: true })
-  expect(todoAt(db, 1).drafts).toEqual(DRAFTS)
-})
-
-test('Exec offers the stored drafts without drafting, Auto takes the first, Refine is unchanged', async ($, on) => {
-  const { clock, submitted } = drafterEngine(on)
-  await start($)
-  await todo($, 'add Fix kitty tab titles')
-  await todo($, 'add Count md files')
-  await clock.settle()
-  await storeDrafts($, 1, '1.1')
-  await storeDrafts($, 2, '2.2', [{ label: 'Count', prompt: 'Count the md files.' }, ...DRAFTS.slice(1)])
+  await todo($, 'add Make the "tabs" nicer')
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   await ui.press({ key: 'act:1:exec' })
-  expect(await todo($, 'exec auto 2')).toMatchObject({ text: expect.stringContaining('takes the best drafted prompt') })
-  await clock.settle()
-
-  const [asked, auto] = submitted as [string, string]
-  expect(asked).toContain("don't draft new ones")
-  expect(asked).toContain('ONE AskUserQuestion')
-  for (const d of DRAFTS) expect(asked).toContain(`   - ${d.label}: ${d.prompt}`)
-  expect(asked).toContain('via Other')
-  expect(asked).not.toContain('Draft 2–3')
-  expect(auto).toContain('in auto mode')
-  expect(auto).toContain('Count the md files.')
-  expect(auto).not.toContain('Draft the single best prompt')
-  expect(auto).not.toContain('AskUserQuestion')
-  await ui.unmount()
-
-  // Refine works on the chosen prompt, as ever, never on the drafts.
-  const t = { ...aTodo(3, 'T', { status: 'stopped', hasRun: true, prompt: 'chosen' }), drafts: DRAFTS }
-  const refine = execPrompt(t, 1, true)
-  expect(refine).toContain('Current prompt: chosen')
-  expect(refine).not.toContain(DRAFTS[0]?.prompt ?? '-')
-})
-
-test('a rename clears the drafts and drafts again; drafts the old drafter sends late are refused as stale', async ($, on) => {
-  const { db, clock, spawns } = drafterEngine(on)
-  await start($)
-  await todo($, 'add Old title')
-  await clock.settle()
-  await storeDrafts($, 1, '1.1')
-  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  await ui.press({ key: 'act:1:rename' })
-  await ui.input({ key: 'ren:1', text: 'New title' })
-  expect(todoAt(db, 1)).toMatchObject({ title: 'New title' })
-  expect(todoAt(db, 1).drafts).toBeUndefined()
-  await clock.settle()
-  expect(spawns).toHaveLength(2)
-  expect(spawns[1]?.prompt).toContain('"New title"')
-
-  expect((await storeDrafts($, 1, '1.1')).result).toContain('stale')
-  expect(todoAt(db, 1).drafts).toBeUndefined()
-  await storeDrafts($, 1, '1.2')
-  expect(todoAt(db, 1).drafts).toEqual(DRAFTS)
-  // The same title again is no rename: nothing is re-drafted.
-  await ui.press({ key: 'act:1:rename' })
-  await ui.input({ key: 'ren:1', text: 'New title' })
-  await clock.settle()
-  expect(spawns).toHaveLength(2)
-  expect(todoAt(db, 1).drafts).toEqual(DRAFTS)
+  const asked = submitted[0] ?? ''
+  expect(asked).toContain('{skill: "grill-me", args: "Make the \\"tabs\\" nicer"}')
+  expect(asked).toContain("don't offer drafted prompts")
+  // Without the skill the interview still happens; its end is the go-ahead.
+  expect(asked).toContain('If there is no grill-me skill, interview the user the same way yourself')
+  expect(asked).toContain('final confirmation is the go-ahead')
+  expect(asked.indexOf('grill-me')).toBeLessThan(asked.indexOf('Classify the final prompt'))
+  // A first run has no earlier prompt to give, and planning doesn't ask twice.
+  expect(asked).not.toContain('It was run before')
+  expect(asked).toContain("Take what the final prompt settles as given and don't ask it again")
   await ui.unmount()
 })
 
-test("a drafter's answer stores its drafts only under its own launch's key, and one without JSON stores none", async ($, on) => {
-  const { db, clock } = drafterEngine(on)
-  await start($)
-  await todo($, 'add Old title')
-  await clock.settle()
-  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  await ui.press({ key: 'act:1:rename' })
-  await ui.input({ key: 'ren:1', text: 'New title' })
-  await ui.unmount()
-  await clock.settle()
-  // The first drafter, asked for the old title, answers late: stale.
-  await turnDone($, 'dr1', JSON.stringify({ n: 1, key: '1.1', drafts: DRAFTS }))
-  expect(todoAt(db, 1).drafts).toBeUndefined()
-  // The second answers with no JSON: nothing stored, and the todo is no
-  // longer prompting.
-  await turnDone($, 'dr2', 'I could not draft anything useful.')
-  expect(todoAt(db, 1).drafts).toBeUndefined()
-  expect(todoAt(db, 1).status).toBe('pending')
-})
-
-test('drafts that arrive once a todo is running are kept without touching its run or its chosen prompt', async ($, on) => {
-  const { db, clock } = drafterEngine(on)
-  await start($)
-  await todo($, 'add Fix kitty tab titles')
-  await clock.settle()
-  // Its drafter ended with none, so it was started; drafts come in late.
-  await turnDone($, 'dr1', 'Nothing yet.')
-  await inChat($, 1)
-  await $.tool.call({ tool: 'mcp__todo__update', n: 1, prompt: 'mine', mode: 'agent', status: 'running' } as never)
-  await storeDrafts($, 1, '1.1')
-  expect(todoAt(db, 1)).toMatchObject({ status: 'running', prompt: 'mine', drafts: DRAFTS })
-})
-
-test("a todo is prompting from its drafter's spawn until its drafts are stored, Exec and Auto left out meanwhile", async ($, on) => {
-  const { db, clock, submitted } = drafterEngine(on)
-  await start($)
-  await todo($, 'add Fix kitty tab titles')
-  // Added pending; prompting once its drafter is spawned, owned by this session.
-  expect(todoAt(db, 1).status).toBe('pending')
-  await clock.settle()
-  expect(todoAt(db, 1)).toMatchObject({ status: 'prompting', owner: 's1', promptingAt: 1000 })
-
-  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Button', key: 'view:prompting' })).toBeDefined()
-  const row = await ui.find({ type: 'Button', key: 'todo:1' })
-  expect(row?.text.endsWith(` ${MARK.prompting.symbol}`)).toBe(true)
-  expect(await ui.find({ type: 'Text', text: /no prompt yet: drafting prompts…/ })).toBeDefined()
-  for (const k of ['exec', 'auto']) expect(await ui.find({ type: 'Button', key: `act:1:${k}` })).toBeUndefined()
-  expect(await ui.find({ type: 'Button', key: 'act:1:rename' })).toBeDefined()
-
-  await storeDrafts($, 1, '1.1')
-  const t = todoAt(db, 1)
-  expect(t).toMatchObject({ status: 'pending', drafts: DRAFTS })
-  expect(t.owner).toBeUndefined()
-  expect(t.promptingAt).toBeUndefined()
-  expect(await ui.find({ type: 'Text', text: /3 drafts: ▶ Exec asks/ })).toBeDefined()
-  expect(await ui.find({ type: 'Button', key: 'act:1:exec' })).toBeDefined()
-  // Its drafter's later end changes nothing.
-  await turnDone($, 'dr1', 'Stored 3 drafts.')
-  await clock.settle()
-  expect(todoAt(db, 1).status).toBe('pending')
-  expect(submitted).toHaveLength(0)
-  await ui.unmount()
-})
-
-test('Exec, Auto, 🔥 Fire and /todo exec never start a prompting todo, and say its prompts are still being drafted', async ($, on) => {
-  const { db, clock, submitted, toasts } = drafterEngine(on)
-  await start($)
-  await todo($, 'add Fix kitty tab titles')
-  await clock.settle()
-  const still = "#1's prompts are still being drafted: it can start once they're ready."
-  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  await ui.press({ key: 'todo:1' })
-  expect(await ui.find({ type: 'Button', key: 'act:1:exec' })).toBeUndefined()
-  expect(await ui.find({ type: 'Button', key: 'act:1:auto' })).toBeUndefined()
-  expect((await todo($, 'exec 1')).text).toBe(still)
-  expect((await todo($, 'exec auto 1')).text).toBe(still)
-  expect((await todo($, 'auto 1')).text).toBe(still)
-  expect((await todo($, 'resume 1')).text).toBe(still)
-  // Nothing else pending: `/todo exec auto` and Fire skip it, saying why.
-  // Fire is dimmed, never hidden: the ring reaches it and keeps it.
-  expect((await todo($, 'exec auto')).text).toBe(`No pending todo to run. ${still}`)
-  expect((await fireLook(ui)).isDimmed).toBe(true)
-  await $.ui.focus({ component: 'Pane', requestId: 'todo', plugin: 'todo', element: 'fire', origin: { kind: 'person' } })
-  await clock.settle()
-  expect(await isLit(ui, 'fire')).toBe(true)
-  await ui.press({ key: 'fire' })
-  await clock.settle()
-  expect(toasts).toContain(`No pending todo to run. ${still}`)
-  expect(await isLit(ui, 'fire')).toBe(true)
-  expect(submitted).toHaveLength(0)
-  expect(todoAt(db, 1).status).toBe('prompting')
-  await ui.unmount()
-})
-
-test("a drafter that ends without drafts, fails or can't start leaves its todo pending, and Exec drafts in the chat", async ($, on) => {
-  const { db, clock, submitted, toasts, gate } = drafterEngine(on)
-  await start($)
-  await todo($, 'add Ends empty')
-  await todo($, 'add Fails')
-  await clock.settle()
-  expect(todoAt(db, 1).status).toBe('prompting')
-  expect(todoAt(db, 2).status).toBe('prompting')
-
-  await turnDone($, 'dr1', 'Nothing to say.')
-  expect(todoAt(db, 1).status).toBe('pending')
-  expect(toasts).toContain('#1: no prompt drafts; ▶ Exec drafts in the chat')
-  await turnDone($, 'dr2', 'no', { refused: true })
-  expect(todoAt(db, 2).status).toBe('pending')
-  expect(toasts).toContain('#2: its drafter failed; ▶ Exec drafts in the chat')
-
-  // A spawn the engine refuses never holds the todo.
-  gate.deny = 'no subagents here'
-  await todo($, 'add Refused')
-  await clock.settle()
-  expect(todoAt(db, 3).status).toBe('pending')
-
-  await todo($, 'exec 1')
-  await clock.settle()
-  expect(submitted).toHaveLength(1)
-  expect(submitted[0]).toContain('Draft 2–3')
-  // Fire takes the lowest-numbered pending todo.
-  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  await ui.press({ key: 'fire' })
-  expect(submitted.at(-1)).toContain('Execute todo #2 "Fails" in auto mode')
-  await ui.unmount()
-})
-
-test('a prompting todo can be renamed, staying prompting under its new drafter, or deleted', async ($, on) => {
-  const { db, clock, spawns } = drafterEngine(on)
-  await start($)
-  await todo($, 'add Old title')
-  await todo($, 'add Unwanted')
-  await clock.settle()
-  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  await ui.press({ key: 'act:1:rename' })
-  await ui.input({ key: 'ren:1', text: 'New title' })
-  await clock.settle()
-  expect(spawns).toHaveLength(3)
-  expect(todoAt(db, 1)).toMatchObject({ title: 'New title', status: 'prompting' })
-  // The old drafter's end and late drafts don't release it; the new one's do.
-  await turnDone($, 'dr1', 'Nothing.')
-  expect((await storeDrafts($, 1, '1.1')).result).toContain('stale')
-  expect(todoAt(db, 1).status).toBe('prompting')
-  await storeDrafts($, 1, '1.3')
-  expect(todoAt(db, 1)).toMatchObject({ status: 'pending', drafts: DRAFTS })
-
-  await ui.press({ key: 'act:2:delete' })
-  await ui.press({ key: 'act:2:deleteyes' })
-  expect(db.todos['/proj']?.[2]).toBeUndefined()
-  // Its drafter's late drafts find nothing to store.
-  expect(await storeDrafts($, 2, '2.2')).toMatchObject({ isError: true })
-  await ui.unmount()
-})
-
-test("a prompting todo whose drafter isn't running goes back to pending at the next sync: this session's at once, another's after the wait", async ($, on) => {
-  const db = seeded([
-    // This session's, its drafter lost to a /clear or a restart.
-    aTodo(1, 'Mine', { status: 'prompting', owner: 's1', promptingAt: 1000 }),
-    aTodo(2, 'Theirs', { status: 'prompting', owner: 'other', promptingAt: 1000 }),
-  ])
-  engine(on, [], undefined, false, { db })
+test('adding or renaming a todo stores its title only: it stays pending and nothing is spawned', async ($, on) => {
+  const spawns: unknown[] = []
+  const submitted: string[] = []
+  const { db } = engine(on, submitted, undefined, false, {})
   const clock = mock.clock(on, { now: 1000 })
+  on('agent.spawn', (_, e) => (spawns.push(e), { model: 'm', agentId: 'x' }))
   await start($)
-  await clock.advance(2000)
-  expect(todoAt(db, 1).status).toBe('pending')
-  expect(todoAt(db, 1).owner).toBeUndefined()
-  expect(todoAt(db, 2).status).toBe('prompting')
-  await clock.advance(120_000)
-  expect(todoAt(db, 2).status).toBe('pending')
+  await todo($, 'add Fix kitty tab titles')
+  await clock.settle()
+  await todo($, 'rename 1 Fix tab titles')
+  await clock.settle()
+  expect(todoAt(db, 1)).toEqual({ n: 1, title: 'Fix tab titles', status: 'pending', toolUseIds: [], hasRun: false })
+  expect(spawns).toEqual([])
+  expect(submitted).toEqual([])
 })
 
-test('a view stored before prompting had a toggle shows prompting todos wherever it showed pending ones', async ($, on) => {
-  const db = seeded([aTodo(1, 'Prompting', { status: 'prompting', owner: 'other', promptingAt: Date.now() }), aTodo(2, 'Waits')])
-  const held = legacyState(on, { ui: { expanded: [], confirm: null, renaming: null, justStopped: [], isHidden: false, view: ['running', 'failed'] } })
+test('a todo an earlier version left prompting, or with stored drafts, reads as a plain pending one that Exec can start', async ($, on) => {
+  const old = { owner: 's2', promptingAt: 1000, drafts: [{ label: 'a', prompt: 'b' }] }
+  const db = seeded([{ ...aTodo(1, 'Left over'), ...old, status: 'prompting' } as unknown as Todo])
   engine(on, [], undefined, true, { db })
   await start($)
-  let ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  // Pending was hidden, so prompting is too.
-  expect(await rowsDrawn(ui)).toEqual([])
-  // A toggle stores the new view in its place, prompting still hidden.
-  await ui.press({ key: 'view:pending' })
-  expect(held('ui')).toMatchObject({ value: { filter: ['running', 'pending', 'failed', 'blocked'] } })
-  expect((held('ui') as { value: object }).value).not.toHaveProperty('view')
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await rowsDrawn(ui)).toEqual([1])
+  await ui.press({ key: 'todo:1' })
+  await ui.press({ key: 'act:1:exec' })
+  expect(todoAt(db, 1)).toMatchObject({ status: 'drafting', owner: 's1' })
+  for (const gone of ['drafts', 'promptingAt']) expect(todoAt(db, 1)).not.toHaveProperty(gone)
   await ui.unmount()
-  ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await rowsDrawn(ui)).toEqual([2])
+})
+
+test('a stored view naming a status that is no more reads without it', async ($, on) => {
+  const held = legacyState(on, { ui: { expanded: [], confirm: null, renaming: null, justStopped: [], isHidden: false, filter: ['running', 'prompting', 'pending', 'failed', 'paused', 'stopped', 'blocked', 'done'] } })
+  engine(on, [], undefined, true, { db: seeded([aTodo(1, 'Waits')]) })
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  // Every view is lit, so the last toggle reads its next press: none.
+  expect((await ui.find({ type: 'Button', key: 'view:all' }))?.props['label']).toBe('none')
+  await ui.press({ key: 'view:done' })
+  expect(held('ui')).toMatchObject({ value: { filter: ['running', 'pending', 'failed', 'paused', 'stopped', 'blocked'] } })
   await ui.unmount()
 })
 
@@ -2885,21 +2555,21 @@ test('a view stored as the old default (before paused and stopped joined it) rea
   await start($)
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(await rowsDrawn(ui)).toEqual([1, 2, 3])
-  expect((await headerMarks(ui)).map(m => m.isLit)).toEqual([true, true, true, true, true, true, true, false])
+  expect((await headerMarks(ui)).map(m => m.isLit)).toEqual([true, true, true, true, true, true, false])
   // The next toggle stores the view in its new field and drops the old one.
   await ui.press({ key: 'view:done' })
-  expect(held('ui')).toMatchObject({ value: { filter: ['running', 'prompting', 'pending', 'failed', 'paused', 'stopped', 'blocked', 'done'] } })
+  expect(held('ui')).toMatchObject({ value: { filter: ['running', 'pending', 'failed', 'paused', 'stopped', 'blocked', 'done'] } })
   expect((held('ui') as { value: object }).value).not.toHaveProperty('views')
   await ui.unmount()
 })
 
 test('a view stored as anything but the old default stays as the person set it', async ($, on) => {
-  legacyState(on, storedUi(['running', 'pending', 'failed']))
+  legacyState(on, storedUi(['running', 'failed']))
   engine(on, [], undefined, true, { db: parked() })
   await start($)
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await rowsDrawn(ui)).toEqual([1])
-  expect((await headerMarks(ui)).map(m => m.isLit)).toEqual([true, false, true, true, false, false, true, false])
+  expect(await rowsDrawn(ui)).toEqual([])
+  expect((await headerMarks(ui)).map(m => m.isLit)).toEqual([true, false, true, false, false, true, false])
   await ui.unmount()
 })
 
@@ -3600,7 +3270,7 @@ test('level 1 shows the prompt in 2 lines, a done todo its summary, the actions,
   await start($)
   const ui = await mountAll($, { bodyColumns: 50 })
   await ui.press({ key: 'todo:1' })
-  expect(await ui.find({ type: 'Text', text: ' no prompt yet: ▶ Exec drafts one' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: ' no prompt yet: ▶ Exec grills you first' })).toBeDefined()
   expect(await ui.find({ type: 'Button', key: 'subs:1' })).toBeUndefined()
   await ui.press({ key: 'todo:2' })
   // 50 columns less the padding, the indent and a cell, quoted, cut to 2 lines.
@@ -3778,12 +3448,12 @@ test('every action chip is one word under 10 letters, drawn as its symbol only, 
     }
   }
   for (const n of [1, 2, 3, 4, 5, 6, 7]) await ui.press({ key: `todo:${n}` })
-  // Exec and Resume start a run; Pause, Stop and Takeover halt it; Refine and
-  // Restart draft it again; Delete destroys it; the rest change no status.
+  // Exec and Resume start a run; Pause, Stop and Takeover halt it;
+  // Restart goes back to the chat; Delete destroys it; the rest change no status.
   await check(1, { exec: 'running', rename: 'edit', delete: 'danger', details: 'details' })
   await check(2, { pause: 'paused', stop: 'stopped', details: 'details' })
   await check(3, { resume: 'running', stop: 'stopped', details: 'details' })
-  await check(4, { refine: 'drafting', restart: 'drafting', resume: 'running', details: 'details' })
+  await check(4, { exec: 'running', restart: 'drafting', resume: 'running', details: 'details' })
   await check(5, { reset: 'stay' })
   await check(6, { takeover: 'stopped', details: 'details' })
   await check(7, { details: 'details' })
@@ -4087,7 +3757,7 @@ test('focusing a chip puts its word and what it does in the hint line, at the sa
 
   await focus('act:1:rename')
   expect(await hint(1)).toBe(' ✎ Rename: give the todo a new title')
-  expect(await ui.find({ type: 'Text', text: ' no prompt yet: ▶ Exec drafts one' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: ' no prompt yet: ▶ Exec grills you first' })).toBeUndefined()
   expect(await level1(1)).toBe(before[0])
   // Another todo's level 1 is left as it was.
   expect(await hint(2)).toBeUndefined()
@@ -4109,7 +3779,7 @@ test('focusing a chip puts its word and what it does in the hint line, at the sa
   await ui.press({ key: 'act:1:cancel' })
   await focus('todo:1')
   expect(await hint(1)).toBeUndefined()
-  expect(await ui.find({ type: 'Text', text: ' no prompt yet: ▶ Exec drafts one' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: ' no prompt yet: ▶ Exec grills you first' })).toBeDefined()
   expect([await level1(1), await level1(2)]).toEqual(before)
   await ui.unmount()
 })
@@ -4186,17 +3856,17 @@ const hsl = (hex: string) => {
   return { hue: Math.round(h * 60) % 360, light: (max + min) / 2, sat: d }
 }
 
-test('every status and tone has its own color and focused twin, spread evenly round the wheel', () => {
+test('every status and tone has its own color and focused twin, spread round the wheel', () => {
   const tones: Tone[] = [...(Object.keys(MARK) as Tone[]), 'danger', 'details', 'edit', 'stay']
   const all = tones.flatMap(t => [toneColor(t), toneFocus(t)]).map(String)
   for (const c of all) expect(c).toMatch(/^#[0-9a-f]{6}$/)
   expect(new Set(all).size).toBe(all.length)
-  // Pending is the one grey; every other entry sits on its own hue, 30° apart
-  // from 0° to 300°, but Delete's red, which sits at 350°: red, not rose, and
+  // Pending is the one grey; every other entry sits on its own hue, a multiple
+  // of 30°, but Delete's red, which sits at 350°: red, not rose, and
   // 10° off stopped's pure red.
   const hued = tones.filter(t => t !== 'pending')
   const hues = hued.filter(t => t !== 'danger').map(t => hsl(String(toneColor(t))).hue).sort((a, b) => a - b)
-  expect(hues).toEqual(Array.from({ length: 12 }, (_, i) => i * 30))
+  expect(hues).toEqual([0, 30, 60, 90, 120, 150, 180, 210, 270, 300, 330])
   const danger = hsl(String(toneColor('danger')))
   expect(danger.hue).toBe(350)
   expect(Math.round(danger.light * 100)).toBe(64)
@@ -4573,7 +4243,7 @@ test('a blocked todo offers ⇡ Land and never Resume: Land submits the land pro
   const ui = await mountAll($)
   await ui.press({ key: 'todo:1' })
   expect(await ui.find({ type: 'Button', key: 'act:1:resume' })).toBeUndefined()
-  expect(await ui.find({ type: 'Button', key: 'act:1:refine' })).toBeUndefined()
+  expect(await ui.find({ type: 'Button', key: 'act:1:exec' })).toBeUndefined()
   expect(await ui.find({ type: 'Button', key: 'act:1:restart' })).toBeUndefined()
   await ui.press({ key: 'act:1:land' })
   const text = submitted.at(-1) ?? ''
@@ -4798,15 +4468,15 @@ test("a failure in one of the mod's own tools answers with what failed, not as a
   engine(on, [], undefined, true, { db })
   let isBroken = false
   on('state.get', (_, e, next) => {
-    // A value the code can't index: reading the todo's key throws.
-    if (isBroken && e.key === 'draftKeys') return { value: { value: null, version: 1 } }
+    // A value the code can't index: reading what was just stopped throws.
+    if (isBroken && e.key === 'ui') return { value: { value: null, version: 1 } }
     return next(e)
   })
   await start($)
   isBroken = true
-  const r = await $.tool.call({ tool: 'mcp__todo__drafts', n: 1, key: '1.1', drafts: DRAFTS } as never)
+  const r = await $.tool.call({ tool: 'mcp__todo__delete', n: 1 } as never)
   expect(r).toMatchObject({ isError: true })
-  expect(String((r as { result?: unknown }).result)).toMatch(/mcp__todo__drafts failed \(throw\)/)
+  expect(String((r as { result?: unknown }).result)).toMatch(/mcp__todo__delete failed \(throw\)/)
 })
 
 test('a dialog left open across a reload starts closed', async ($, on) => {
@@ -4975,7 +4645,7 @@ test('a held prompt the host refuses for another reason puts the todo back as it
 // ---------- a /todo verb for every chip ----------
 
 // Every chip a todo's row can draw, each a /todo verb of the same name.
-const CHIP_VERBS: Chip[] = ['exec', 'auto', 'rename', 'delete', 'reset', 'pause', 'stop', 'resume', 'land', 'refine', 'restart', 'leave', 'takeover', 'details']
+const CHIP_VERBS: Chip[] = ['exec', 'auto', 'rename', 'delete', 'reset', 'pause', 'stop', 'resume', 'land', 'restart', 'leave', 'takeover', 'details']
 // What the yes of a chip's confirmation leads to: its command acts at once.
 const CONFIRMED: Record<string, Lead> = { deleteyes: 'removed', stopyes: 'stopped', takeyes: 'stopped' }
 
@@ -5045,7 +4715,7 @@ test('a chip verb refused names the todo, its status and the commands that do ap
   expect(await said('rename 1')).toBe('Usage: /todo rename <n> <new title>')
   expect(await said('rename Waiting Better')).toBe('Usage: /todo rename <n> <new title>')
   expect(await said('rename 1 Waiting')).toBe('#1 is already called that.')
-  expect(await said('rename #1 Better title')).toBe('✎ #1 renamed Better title: its prompts are drafted again')
+  expect(await said('rename #1 Better title')).toBe('✎ #1 renamed Better title')
   expect(todoAt(db, 1).title).toBe('Better title')
   expect(todoAt(db, 3).status).toBe('running')
 })
@@ -5121,7 +4791,7 @@ test('mcp__todo__update refuses a status move the table does not allow, naming t
   await start($)
   const r = await $.tool.call({ tool: 'mcp__todo__update', n: 1, status: 'done', summary: 'landed' } as never)
   expect(r).toMatchObject({
-    result: "#1 can't go from pending to done: from pending it can only go to prompting, drafting, removed. Nothing was written.",
+    result: "#1 can't go from pending to done: from pending it can only go to drafting, removed. Nothing was written.",
     isError: true,
   })
   expect(todoAt(db, 1).status).toBe('pending')
@@ -5157,7 +4827,6 @@ test('every status move the code makes is in hooks/transitions.json, and every m
     aTodo(5, 'Reset me', { status: 'drafting', owner: 's1' }),
     aTodo(6, 'Plan me', { status: 'planning', owner: 's1' }),
     aTodo(7, 'Plan again', { status: 'planning', hasRun: true, owner: 's1' }),
-    aTodo(8, 'Drafting elsewhere', { status: 'prompting', owner: 'other', promptingAt: Date.now() }),
     aTodo(9, 'Delete me'),
     running(1, 'Land me'),
   ])
@@ -5168,7 +4837,9 @@ test('every status move the code makes is in hooks/transitions.json, and every m
     for (const n of op.del) made.add(`${(had[n] as Todo | undefined)?.status ?? '[*]'} → [*]`)
     return undefined
   }
-  const { clock, toasts } = drafterEngine(on, { db, sql })
+  const toasts: string[] = []
+  engine(on, [], undefined, false, { db, sql, toasts })
+  const clock = mock.clock(on, { now: 1000 })
   on('tool.call', { tool: 'TaskStop' }, (_, e) => ({ result: { message: 'stopped', task_id: String(e.task_id), task_type: 'local_agent' } }))
   await start($)
   const report = (n: number, status: Todo['status']) => $.tool.call({ tool: 'mcp__todo__update', n, status } as never)
@@ -5176,20 +4847,19 @@ test('every status move the code makes is in hooks/transitions.json, and every m
     await todo($, args)
     await clock.settle()
   }
-  // Added, drafted, run through a plan to done.
+  // Added, run through a plan to done.
   await run('add Fresh one')
-  await turnDone($, 'dr1', JSON.stringify({ n: 10, key: '10.1', drafts: DRAFTS }))
   await run('exec 10')
   await report(10, 'planning')
   await report(10, 'running')
   await report(10, 'done')
-  // Around the cycle: running, paused, resumed, failed, refined, reset,
+  // Around the cycle: running, paused, resumed, failed, run again, reset,
   // restarted, a resume that started nothing, stopped.
   await report(2, 'running')
   await run('pause 2')
   await run('resume 2')
   await report(2, 'failed')
-  await run('refine 2')
+  await run('exec 2')
   await run('reset 2')
   await run('restart 2')
   await report(2, 'paused')
@@ -5217,13 +4887,11 @@ test('every status move the code makes is in hooks/transitions.json, and every m
   await run('reset 5')
   await run('reset 6')
   await run('reset 7')
-  await run('delete 8')
   await run('delete 9')
   expect(toasts.filter(x => x.includes("can't go from"))).toEqual([])
   // A write that keeps the status isn't a move.
   const table = new Set(TABLE.transitions.map(m => `${m.from} → ${m.to}`))
-  const quiet = new Set(['prompting → prompting'])
   const moves = [...made].filter(m => m.split(' → ')[0] !== m.split(' → ')[1])
   expect(moves.filter(m => !table.has(m))).toEqual([])
-  expect([...table].filter(m => !quiet.has(m) && !made.has(m))).toEqual([])
+  expect([...table].filter(m => !made.has(m))).toEqual([])
 })
