@@ -193,7 +193,8 @@ sequenceDiagram
   else ⚡ Auto · 🔥 Fire
     M->>M: take its own recommendation for each decision
   end
-  M->>H: mcp__todo__update (prompt, mode, running)
+  M->>M: classify the work, pick the cheapest model likely to succeed
+  M->>H: mcp__todo__update (prompt, mode, model, running)
   M->>W: Agent "[todo:N] …" or Workflow "todo-N-…"
   H->>H: tool.call / agent.spawn link it to #N
   loop its work
@@ -207,6 +208,8 @@ sequenceDiagram
 ```
 
 The prompt stored on the todo is written from the decisions you confirmed. `grill-me` is the person's own skill, so the protocol says how to interview without it. In a multi-step run, plan mode takes those decisions as given and asks only what splitting the work newly opens. ↻ Restart reuses the stored prompt and skips the interview; ▶ Exec on a todo that ran holds a new one, with that prompt as background, and keeps the old run's record.
+
+The model is picked after the prompt is settled and the work classified, because only then is it known how hard each part is. The protocol describes what each model suits and says to take the cheapest with a high chance of getting it right first time, going up when two are close: a failed run costs more than one step up. A Workflow picks per agent. The choice and its reason are kept on the todo, and what an Agent was really launched on wins over what Claude reported, so a rerun after a failure or a stop starts from that evidence and a resume's fresh agent keeps the model.
 
 A dropped prompt (the host refusing it, a Stop standing) puts the todo back where it was and says why. An agent stopped outside the pane ends with an aborted turn, which marks its todo stopped and its agent as one that can't be woken. ⏵ Resume then has Claude start a fresh agent in the worktree the old one kept, briefed with its branch and the turns and calls already recorded; it does the same when a Workflow run belongs to another session, or after a takeover.
 

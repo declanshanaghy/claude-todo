@@ -1393,7 +1393,7 @@ export const register: Register = (on, options) => {
     await $.tool.register({
       name: 'update',
       description:
-        'Report a todo-pane todo change: its final prompt, mode, status, or one-line summary. Called by the [todo] exec/resume/land protocol. Status "done" only once the work landed; "blocked" when the work is complete and checked on its branch but landing it is blocked by something outside the todo (summary: the blocker and the branch; its worktree and branch are kept for Land); "failed" only when the work itself failed or its checks cannot pass; "stopped" when it was stopped.',
+        'Report a todo-pane todo change: its final prompt, mode, model, status, or one-line summary. Called by the [todo] exec/resume/land protocol. Status "done" only once the work landed; "blocked" when the work is complete and checked on its branch but landing it is blocked by something outside the todo (summary: the blocker and the branch; its worktree and branch are kept for Land); "failed" only when the work itself failed or its checks cannot pass; "stopped" when it was stopped.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -1401,6 +1401,7 @@ export const register: Register = (on, options) => {
           status: { type: 'string', enum: ['pending', 'drafting', 'planning', 'running', 'paused', 'stopped', 'done', 'failed', 'blocked'] },
           prompt: { type: 'string' },
           mode: { type: 'string', enum: ['agent', 'workflow'] },
+          model: { type: 'string', description: 'The model picked to run it, then why, in one line: "sonnet: two known files, tests cover it"' },
           summary: { type: 'string', description: 'One line, for done/failed/blocked: for blocked, what blocks the landing and the branch' },
           branch: { type: 'string', description: "The todo's git branch" },
           landed: { type: 'string', description: 'The commit hash it pushed to the base branch' },
@@ -1545,6 +1546,7 @@ export const register: Register = (on, options) => {
       status?: Todo['status']
       prompt?: string
       mode?: Todo['mode']
+      model?: string
       summary?: string
       branch?: string
       landed?: string
@@ -1562,6 +1564,7 @@ export const register: Register = (on, options) => {
       ...(a.status ? { status: a.status } : {}),
       ...(a.prompt ? { prompt: a.prompt } : {}),
       ...(a.mode ? { mode: a.mode } : {}),
+      ...(a.model ? { model: firstLine(a.model) } : {}),
       ...(a.summary ? { summary: a.summary } : {}),
       ...(a.branch ? { branch: a.branch } : {}),
       ...(a.landed ? { landed: a.landed } : {}),
@@ -1608,7 +1611,7 @@ export const register: Register = (on, options) => {
   on('tool.call', { tool: 'mcp__todo__list' as never }, async $ => {
     const list = await read($, todos)
     // An MCP-style tool answers text (or content blocks), never a bare object.
-    return { result: JSON.stringify(list.map(({ n, title, status, prompt, summary, mode }) => ({ n, title, status, prompt, summary, mode }))) }
+    return { result: JSON.stringify(list.map(({ n, title, status, prompt, summary, mode, model }) => ({ n, title, status, prompt, summary, mode, model }))) }
   }).catch(toolFailed)
 
   on('tool.call', async ($, e, next) => {
@@ -1637,11 +1640,14 @@ export const register: Register = (on, options) => {
         // agent (⇡ Land, or Claude once the blocker clears) becomes its run,
         // and no other launch moves or links it.
         const isLand = tool === 'Agent' && str(a['description']).startsWith(`[todo:${n}] land`)
+        // What it was really launched on wins over what was reported.
+        const launched = isLand ? '' : str(a['model'])
+        const modelOf = (t: Todo) => (launched === '' || t.model?.startsWith(launched) ? t.model : launched)
         await patchTodo($, n, t =>
           t.status === 'blocked' && !isLand
             ? t
             : tool === 'Agent'
-            ? assign(t, { mode: 'agent', status: 'running', taskId: r.agentId ?? t.taskId, isAgentGone: undefined })
+            ? assign(t, { mode: 'agent', model: modelOf(t), status: 'running', taskId: r.agentId ?? t.taskId, isAgentGone: undefined })
             : assign(t, {
                 mode: 'workflow',
                 status: 'running',

@@ -337,6 +337,7 @@ export function drawDetail($: EngineInterface, e: RenderInput<'Pane'>, data: Det
         <Text dimColor>
           {t.status} · {t.mode === 'workflow' ? 'Workflow' : t.mode === 'agent' ? 'single Agent' : 'not launched yet'}
         </Text>
+        {kv('model', t.model)}
 
         {heading('Prompt')}
         <Text wrap="wrap">{t.prompt ?? '(none yet: chosen when you exec it)'}</Text>

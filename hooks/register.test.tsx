@@ -2409,6 +2409,82 @@ test('mcp__todo__update reports a change and mcp__todo__list reads the backlog',
   expect(JSON.parse(String(listed.result))).toEqual([{ n: 1, title: 'Count md files', status: 'done', prompt: 'count them', summary: '12 files', mode: 'agent' }])
 })
 
+test('every run picks the cheapest model likely to succeed, after the prompt is settled', async ($, on) => {
+  const submitted: string[] = []
+  const db = seeded([aTodo(1, 'Asked'), aTodo(2, 'Unasked'), aTodo(3, 'Again', { status: 'failed', hasRun: true, prompt: 'p' })])
+  engine(on, submitted, undefined, true, { db })
+  await start($)
+  const ui = await mountAll($)
+  for (const [n, act] of [[1, 'exec'], [2, 'auto'], [3, 'restart']] as const) {
+    await ui.press({ key: `todo:${n}` })
+    await ui.press({ key: `act:${n}:${act}` })
+  }
+  expect(submitted).toHaveLength(3)
+  for (const text of submitted) {
+    const pick = text.indexOf('pick the model for each agent')
+    expect(pick).toBeGreaterThan(text.indexOf('3. Classify the final prompt'))
+    expect(text.indexOf('4. Simple')).toBeGreaterThan(pick)
+    expect(text).toContain('the cheapest one with a high chance of finishing its part correctly first time')
+    expect(text).toContain("don't ask about it")
+    // Cheapest first, and named as the Agent tool names them.
+    const order = ['haiku', 'sonnet', 'opus', 'fable'].map(m => text.indexOf(`   - ${m}: `))
+    expect(order.every(i => i > 0)).toBe(true)
+    expect([...order].sort((x, y) => x - y)).toEqual(order)
+    expect(text).toContain('run_in_background: true, model: "<model>", isolation')
+    expect(text).toContain('every agent() gets model:')
+    expect(text).not.toContain('Its last run was on')
+  }
+  // The interview (or auto's own settling) comes first.
+  expect(submitted[0]?.indexOf('grill-me')).toBeLessThan(submitted[0]?.indexOf('pick the model') ?? 0)
+  await ui.unmount()
+})
+
+test('the model picked is kept on the todo, and what its Agent launched on wins', async ($, on) => {
+  on('tool.call', { tool: 'Agent' }, () => ({ result: { status: 'async_launched', agentId: 'ag1' } }))
+  const db = seeded([aTodo(1, 'Count', { status: 'drafting' }), aTodo(2, 'Land me', { status: 'blocked', hasRun: true, model: 'opus: hard' })])
+  engine(on, [], undefined, true, { db })
+  await start($)
+  await $.tool.call({ tool: 'mcp__todo__update', n: 1, mode: 'agent', status: 'running', model: 'haiku: a count\nand more' } as never)
+  expect(todoAt(db, 1).model).toBe('haiku: a count')
+  const launch = (id: string, description: string, model: string) =>
+    $.tool.call({ tool: 'Agent', tool_use_id: id, description, prompt: 'p', subagent_type: 'general-purpose', model } as never)
+  await launch('tu1', '[todo:1] Count', 'haiku')
+  expect(todoAt(db, 1).model).toBe('haiku: a count')
+  const ui = await mountAll($)
+  await ui.press({ key: 'todo:1' })
+  await ui.press({ key: 'act:1:details' })
+  expect(await ui.find({ type: 'Text', text: /model: haiku: a count/ })).toBeDefined()
+  await ui.unmount()
+  const listed = await $.tool.call({ tool: 'mcp__todo__list' } as never)
+  expect((JSON.parse(String(listed.result)) as unknown[])[0]).toMatchObject({ n: 1, model: 'haiku: a count' })
+  await launch('tu2', '[todo:1] Count', 'sonnet')
+  expect(todoAt(db, 1).model).toBe('sonnet')
+  await launch('tu3', '[todo:2] land', 'haiku')
+  expect(todoAt(db, 2).model).toBe('opus: hard')
+})
+
+test('a rerun weighs the model that fell short, and a resume keeps its model', async ($, on) => {
+  const submitted: string[] = []
+  const ran = { hasRun: true, prompt: 'p', mode: 'agent', model: 'haiku: small edit' } as const
+  const db = seeded([
+    aTodo(1, 'Failed', { ...ran, status: 'failed', summary: 'tests never passed' }),
+    aTodo(2, 'Stopped', { ...ran, status: 'stopped' }),
+    aTodo(3, 'Paused', { ...ran, status: 'paused', taskId: 'ag3' }),
+  ])
+  engine(on, submitted, undefined, true, { db })
+  await start($)
+  const ui = await mountAll($)
+  for (const [n, act] of [[1, 'restart'], [2, 'exec'], [3, 'resume']] as const) {
+    await ui.press({ key: `todo:${n}` })
+    await ui.press({ key: `act:${n}:${act}` })
+  }
+  expect(submitted).toHaveLength(3)
+  expect(submitted[0]).toContain('Its last run was on haiku: small edit. It ended failed: tests never passed.')
+  expect(submitted[1]).toContain('Its last run was on haiku: small edit. It ended stopped.')
+  expect(submitted[2]).toContain('the model its work was on (haiku: small edit;')
+  await ui.unmount()
+})
+
 test('mcp__todo__add adds a todo and answers its number; an empty title answers as an error', async ($, on) => {
   const { db } = engine(on, [], undefined, true)
   await start($)

@@ -17,6 +17,9 @@ export type Todo = {
   status: TodoStatus
   prompt?: string
   mode?: 'agent' | 'workflow'
+  // The model (or models) its last run was launched on, and why, in one line:
+  // Claude picks the cheapest likely to succeed once the prompt is settled.
+  model?: string
   // Agent/Workflow tool calls made for this todo; agent.spawn links by them.
   toolUseIds: string[]
   // What TaskStop takes: the Workflow's taskId, or the background Agent's id.

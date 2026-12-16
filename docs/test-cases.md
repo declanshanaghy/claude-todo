@@ -1,6 +1,6 @@
 # Test cases
 
-**Coverage: 227 of 231 cases (98.3%)** are covered by `claude plugin test .`.
+**Coverage: 230 of 234 cases (98.3%)** are covered by `claude plugin test .`.
 
 Each row is one behaviour worth testing. "Covered by" names the test (by its title) that would fail if the behaviour broke. The tests run against `engine()`, the tests' stand-in for the host, which includes an in-memory SQLite that answers each script from its `-- op` header, so the rows below are about the mod's behaviour, not about the SQL text it sends.
 
@@ -88,6 +88,9 @@ Each row is one behaviour worth testing. "Covered by" names the test (by its tit
 | R2 | Adding or renaming a todo stores its title only: it stays pending, and no agent is spawned and no prompt submitted | adding or renaming a todo stores its title only: it stays pending and nothing is spawned |
 | R3 | A todo stored as prompting, or with drafts, reads as a plain pending one that ▶ Exec can start, and its next write drops those fields | a todo an earlier version left prompting, or with stored drafts, reads as a plain pending one that Exec can start |
 | R4 | A fired todo never says "no prompt yet": ▶ Exec's hint is "answer the questions in the chat…" and ⚡ Auto's "settling the prompt…", level 1 saying "prompt being settled in the chat…" until Claude stores one | a fired todo never says "no prompt yet": the hint says whether the chat asks or settles it alone |
+| R5 | ▶ Exec, ⚡ Auto and ↻ Restart have Claude pick, once the prompt is settled and the work classified, the cheapest model likely to succeed first time, without asking; it goes to the Agent, or to every `agent()` of a Workflow | every run picks the cheapest model likely to succeed, after the prompt is settled |
+| R6 | `mcp__todo__update` stores the model and why on one line, `mcp__todo__list` and Details show it, and the model an Agent was really launched on replaces a different one reported; a landing agent's doesn't | the model picked is kept on the todo, and what its Agent launched on wins |
+| R7 | A rerun of a failed or stopped todo is told the model it ran on and how it ended; ⏵ Resume's fresh agent is told to keep that model | a rerun weighs the model that fell short, and a resume keeps its model |
 
 ## Linking and tracing
 

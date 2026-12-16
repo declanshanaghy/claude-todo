@@ -39,29 +39,51 @@ const OUTCOME = `status is "done" only if the work landed (or there's no remote 
 const keptLines = (kept: readonly Kept[]) =>
   kept.length ? kept.map(k => `   - ${k.name}: ${k.path} (branch ${k.branch})`).join('\n') : '   - none found: no worktree of its agents is left'
 
+// Which model runs the work: the cheapest one likely to finish it first time,
+// judged from the settled prompt once it's known how the work splits. A run
+// that fails costs more than one step up, so a close call goes up. The choice
+// is kept on the todo (its Details show it), and a run that fell short is
+// evidence for the next one.
+const lastRun = (t: Todo) =>
+  t.model !== undefined && (t.status === 'failed' || t.status === 'stopped')
+    ? `
+   - Its last run was on ${t.model}. It ended ${t.status}${t.summary ? `: ${t.summary}` : ''}. If it failed because the model fell short, rather than something outside it, start above that model.`
+    : ''
+
+const PICK_MODEL = (t: Todo) => `   Then pick the model for each agent you will launch: the cheapest one with a high chance of finishing its part correctly first time. The user has asked for this choice, so always pass it as model, even when it is dearer than this session's model. From cheapest to dearest (haiku costs a small fraction of the rest; each step after sonnet doubles the price):
+   - haiku: mechanical work with nothing left to judge: lookups, renames, small edits the prompt spells out, checks that prove the result
+   - sonnet: well-scoped work: a bug fix, a feature or a doc in a few known files, following patterns already there
+   - opus: complex work: many files that must agree, large refactors, subtle state or concurrency, a cause still to be found
+   - fable: the hardest work only: long autonomous runs or deep reasoning where opus would likely fall short
+   - Judge from the final prompt and the code it touches: how much is left to decide, how far a change reaches, whether the checks would catch a mistake, and what a wrong result costs. A failed run costs more than one step up, so if two models are close, take the dearer.${lastRun(t)}
+   - A model the user named for this work wins. If a launch is refused because its model isn't available, take the next one up.
+   - Tell the user the choice and why in one line; don't ask about it.
+`
+
 const RUN_STEPS = (t: Todo, cap: number, auto = false) => `Base branch: before launching, run git branch --show-current in the main checkout; that branch is <base>. If git status there shows uncommitted changes, tell the user in one line that the todo won't see them, then go on.
 3. Classify the final prompt:
    - simple: one coherent piece of work a single agent can finish without coordination
    - multi-step: separable subtasks, or several files/areas that parallel writers should change
-4. Simple → call mcp__todo__update {n: ${t.n}, mode: "agent", status: "running"}, then launch Agent with run_in_background: true, isolation: "worktree", a description starting "[todo:${t.n}] ", and the final prompt plus any context it needs and the git rules below. The agent lands its own work. Do not wait for it.
+${PICK_MODEL(t)}4. Simple → call mcp__todo__update {n: ${t.n}, mode: "agent", status: "running", model: "<model>: <why, in a few words>"}, then launch Agent with run_in_background: true, model: "<model>", isolation: "worktree", a description starting "[todo:${t.n}] ", and the final prompt plus any context it needs and the git rules below. The agent lands its own work. Do not wait for it.
 5. Multi-step → call mcp__todo__update {n: ${t.n}, mode: "workflow", status: "planning"}, then:
 ${
   auto
     ? `   a. Auto mode: no plan mode and no questions. Settle every open point yourself with the best-effort default the repo and this session suggest, and note each default you chose.
-   b. Write the plan in the chat: a mermaid execution tree (waves, which agents are writers in worktrees, the merge step), a subtask table and the defaults you chose. Don't ask for approval.
+   b. Write the plan in the chat: a mermaid execution tree (waves, which agents are writers in worktrees, the merge step), a subtask table with each agent's model and why, and the defaults you chose. Don't ask for approval.
    c. Straight away, call Workflow with an inline script:`
     : `   a. EnterPlanMode. Take what the final prompt settles as given and don't ask it again; ask with AskUserQuestion only what splitting the work into subtasks newly opens.
-   b. Write the plan: a mermaid execution tree (waves, which agents are writers in worktrees, the merge step) and a subtask table. ExitPlanMode for approval.
+   b. Write the plan: a mermaid execution tree (waves, which agents are writers in worktrees, the merge step) and a subtask table with each agent's model and why. ExitPlanMode for approval.
    c. On approval, call Workflow with an inline script:`
 }
       - meta.name "todo-${t.n}-<slug>"; meta.phases "Wave 1" … "Wave K"
       - every agent() gets label "w<K>:<name>" and phase "Wave <K>"; every agent that changes files gets isolation: "worktree" and a label ending "@wt"
+      - every agent() gets model: "<the model picked for its part>"; the merge agent's is never cheaper than the dearest writer's
       - data flows down the dependency tree only: pass each parent's returned result into its children's prompts; no queues or side channels
       - at most ${cap} agents in total; default to pipeline(), use a barrier only where a stage needs all prior results
       - a writer follows the git rules but doesn't land: it commits on its worktree branch, runs the checks that cover its part, and returns its branch name
       - the last wave is one "w<K>:merge@wt" agent in its own worktree: it merges every returned branch into its branch, resolving conflicts between writers by keeping both intents, then validates and lands per the git rules; it is the only agent that pushes
       - the script returns a one-line summary that says whether the work landed, and if not, what blocked its landing or why the work failed
-   d. Call mcp__todo__update {n: ${t.n}, status: "running"}.
+   d. Call mcp__todo__update {n: ${t.n}, status: "running", model: "<each model and how many agents run on it>: <why, in a few words>"}.
 6. When the background task's completion notification arrives, call mcp__todo__update {n: ${t.n}, status, summary: "<one line>", branch: "<its branch>", landed: "<the pushed commit's hash, if it landed>"}. ${OUTCOME} Once it landed, remove its worktree (git worktree remove) and delete its local branch.
 If the user dismisses a question at any point, call mcp__todo__update {n: ${t.n}, status: "${t.hasRun ? 'stopped' : 'pending'}"} and stop.
 
@@ -122,7 +144,7 @@ ${ctx.digest || '   (nothing recorded)'}
 Base branch: run git branch --show-current in the main checkout; that branch is <base>.
 1. First, from its last report and its branch (git log origin/<base>..<branch>, without changing anything): if its work is already complete and checked, and only landing it was blocked by something outside the todo, relaunch nothing and redo nothing. Call mcp__todo__update {n: ${t.n}, status: "blocked", summary: "<the blocker>; branch <its branch>"}, tell the user in one line that ⇡ Land retries the landing once the blocker is cleared, and stop. Otherwise go on.
 ${wake}
-3. Fallback: launch Agent with run_in_background: true and a description starting "[todo:${t.n}] " (no isolation: it works in a kept worktree). Its prompt: the todo's prompt above, then that it resumes work an earlier agent left, the kept worktrees and the record above, and these steps: cd into the first kept worktree (if it's gone or none was kept, git worktree add a new one, from that branch if it still exists, else off origin/<base>); read git log origin/<base>..HEAD, git status and git diff to see what's done; merge any other kept branches into it, keeping both sides' intent; then finish the task and land it under the git rules below.
+3. Fallback: launch Agent with run_in_background: true and a description starting "[todo:${t.n}] " (no isolation: it works in a kept worktree)${t.model === undefined ? '' : `, and the model its work was on (${t.model}; the dearest, if there were several), or one step up (haiku, sonnet, opus, fable) if its record shows that model falling short`}. Its prompt: the todo's prompt above, then that it resumes work an earlier agent left, the kept worktrees and the record above, and these steps: cd into the first kept worktree (if it's gone or none was kept, git worktree add a new one, from that branch if it still exists, else off origin/<base>); read git log origin/<base>..HEAD, git status and git diff to see what's done; merge any other kept branches into it, keeping both sides' intent; then finish the task and land it under the git rules below.
 4. Call mcp__todo__update {n: ${t.n}, status: "running"} only once the agent or run is actually going again. If neither 2 nor 3 started anything, call mcp__todo__update {n: ${t.n}, status: "${t.status}", summary: "resume failed: <why>"} and stop.
 5. On its completion notification call mcp__todo__update {n: ${t.n}, status, summary: "<one line>", branch: "<its branch>", landed: "<the pushed commit's hash, if it landed>"}. ${OUTCOME} Once it landed, remove its worktree and every kept worktree above, and delete their local branches.
 
