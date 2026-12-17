@@ -295,6 +295,9 @@ export function drawPane($: $, e: RenderInput<'Pane'>, { queued, me, fault, ring
   const open = new Set(u.expanded)
   const agentView = e.props.view as { agentId?: string } | undefined
 
+  // Never run and not yet settled: its title is all there is to show.
+  const isBare = (t: Todo) => t.status === 'pending' && !t.prompt
+
   // A todo's action rows, and the word of each chip they draw by its key, for
   // the hint line while the ring is on one.
   const actions = (t: Todo) => {
@@ -308,6 +311,19 @@ export function drawPane($: $, e: RenderInput<'Pane'>, { queued, me, fault, ring
       const at = tipAt(col + 1, label)
       col += chipCells(label) + 1
       return chip(key, label, onPress, tone, false, at)
+    }
+    // A pending todo with no prompt has no line above its chips for what the
+    // lit one does, so it follows them on their row, cut to what is left of it.
+    const lead = () => {
+      const label = isBare(t) && ring !== null ? labels.get(ring) : undefined
+      const room = e.props.bodyColumns - PAD_X - col
+      if (label === undefined || room < 1) return ''
+      const [text = ''] = clampLines(`${label}: ${chipHint(label)[1]}`, room, 1)
+      return (
+        <Text key={`hint:${t.n}`} dimColor wrap="truncate-end">
+          {text}
+        </Text>
+      )
     }
     const c = u.confirm?.n === t.n ? u.confirm.kind : null
     if (c === 'stop') {
@@ -385,6 +401,7 @@ export function drawPane($: $, e: RenderInput<'Pane'>, { queued, me, fault, ring
           <Box gap={1}>
             {btn('deleteyes', 'Delete', () => deleteTodo($, t), 'danger')}
             {btn('cancel', 'Cancel', () => cancelConfirm($, t.n, 'delete'))}
+            {lead()}
           </Box>,
         ],
       }
@@ -398,6 +415,7 @@ export function drawPane($: $, e: RenderInput<'Pane'>, { queued, me, fault, ring
         <Box gap={1}>
           {hint ? <Text dimColor>{hint}</Text> : ''}
           {chips}
+          {lead()}
         </Box>,
       ],
     }
@@ -576,23 +594,18 @@ export function drawPane($: $, e: RenderInput<'Pane'>, { queued, me, fault, ring
         </Text>
       ))
     const level1: (JSX.Element | '')[] = [
-      ...(focused !== undefined
+      ...(isBare(t)
+        ? []
+        : focused !== undefined
         ? [hintLine(t.n, focused), ...(t.prompt && promptLines.length > 1 ? promptRows(clampLines(`“${clean(t.prompt)}”`, inner - 2, promptLines.length - 1)) : [])]
         : t.prompt
           ? promptRows(promptLines)
           : [
-              t.status === 'pending' ? (
-                <Text dimColor italic>
-                  {' '}
-                  no prompt yet: ▶ Exec grills you first
-                </Text>
-              ) : (
-                // Fired: its prompt is Claude's to settle, and Exec isn't the way on.
-                <Text dimColor italic>
-                  {' '}
-                  {t.status === 'drafting' || t.status === 'planning' ? 'prompt being settled in the chat…' : 'prompt not recorded'}
-                </Text>
-              ),
+              // Fired: its prompt is Claude's to settle, and Exec isn't the way on.
+              <Text dimColor italic>
+                {' '}
+                {t.status === 'drafting' || t.status === 'planning' ? 'prompt being settled in the chat…' : 'prompt not recorded'}
+              </Text>,
             ]),
       // What it ended with: a done todo's report, or what blocks a blocked
       // one's landing, in its status's color behind its mark.

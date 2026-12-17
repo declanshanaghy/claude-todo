@@ -688,11 +688,13 @@ function renderPane(){
     // The ring on one of its chips: the first line names it and says what it does; the prompt keeps its
     // other line, so level 1 keeps its size.
     const on = S.area==='pane' && S.fid && S.fid.startsWith(`act:${t.id}:`) ? LABELS[S.fid] : undefined;
-    if(on) h += `<div class="row ind2 chiphint"><b>${CHIP[on][0]} ${esc(on)}</b><span class="dim">: ${esc(CHIP[on][1])}</span></div>${t.prompt?`<div class="row ind2 dim clamp1">“${esc(t.prompt)}”</div>`:''}`;
-    else h += `<div class="row ind2 dim clamp">${t.prompt ? '“'+esc(t.prompt)+'”' : (t.status==='pending' ? '<i>no prompt yet: ▶ Exec grills you first</i>' : (t.status==='drafting'||t.status==='planning' ? '<i>prompt being settled in the chat…</i>' : '<i>prompt not recorded</i>'))}</div>`;
+    const bare = t.status==='pending' && !t.prompt;
+    if(bare){ /* its chips alone; what the lit one does follows them on their row */ }
+    else if(on) h += `<div class="row ind2 chiphint"><b>${CHIP[on][0]} ${esc(on)}</b><span class="dim">: ${esc(CHIP[on][1])}</span></div>${t.prompt?`<div class="row ind2 dim clamp1">“${esc(t.prompt)}”</div>`:''}`;
+    else h += `<div class="row ind2 dim clamp">${t.prompt ? '“'+esc(t.prompt)+'”' : (t.status==='drafting'||t.status==='planning' ? '<i>prompt being settled in the chat…</i>' : '<i>prompt not recorded</i>')}</div>`;
     if(t.status==='done' && t.summary) h += `<div class="row ind2"><span class="st-done">✓ ${esc(t.summary)}</span></div>`;
     if(t.status==='blocked' && t.summary) h += `<div class="row ind2"><span class="st-blocked">⊘ ${esc(t.summary)}</span></div>`;
-    h += acts;
+    h += bare && on ? acts.replace(/<\/div>$/, ` <span class="dim chiphint">${esc(on)}: ${esc(CHIP[on][1])}</span></div>`) : acts;
     if(t.agents.length){
       const calls=t.agents.reduce((n,a)=>n+a.calls.filter(c=>!c.say).length,0);
       h += `<div class="row ind2">${B('subs:'+t.id, `<span class="dim">${t.subsOpen?'▾':'▸'} </span>${t.agents.length} subtask${t.agents.length>1?'s':''} <span class="dim">· ${done} done · ${calls} calls${t.mode==='workflow'?' · workflow':''}</span>`, 'grow')}</div>`;

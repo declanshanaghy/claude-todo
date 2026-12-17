@@ -139,8 +139,8 @@ Each button is filled with the color of the state it leads to (the launchers in 
 
 | State | Buttons | Leads to |
 |---|---|---|
-| pending | ▶ Exec · ⚡ Auto · ✎ Rename · ✕ Delete · ☰ Details, and the hint "no prompt yet: ▶ Exec grills you first" | drafting · drafting · pending, renamed · confirm → removed · call browser |
-| drafting / planning | ↺ Reset (and a hint: "answer the questions in the chat…" after ▶ Exec, "settling the prompt…" after ⚡ Auto or 🔥 Fire, "continuing in the chat…" once it has run, "planning in the chat…"); level 1 shows the prompt, or "prompt being settled in the chat…" until Claude stores it, never "no prompt yet" | pending if it never ran, else stopped |
+| pending | ▶ Exec · ⚡ Auto · ✎ Rename · ✕ Delete · ☰ Details; with no prompt, level 1 is this row alone | drafting · drafting · pending, renamed · confirm → removed · call browser |
+| drafting / planning | ↺ Reset (and a hint: "answer the questions in the chat…" after ▶ Exec, "settling the prompt…" after ⚡ Auto or 🔥 Fire, "continuing in the chat…" once it has run, "planning in the chat…"); level 1 shows the prompt, or "prompt being settled in the chat…" until Claude stores it | pending if it never ran, else stopped |
 | running | ⏸ Pause · ■ Stop · ☰ Details | paused · confirm → stopped · call browser |
 | paused | ⏵ Resume · ■ Stop · ☰ Details | drafting · confirm → stopped · call browser |
 | stopped / failed | ⏵ Resume (if there's an agent or worktree to pick up) · ▶ Exec · ↻ Restart · ✓ Leave (right after a Stop) · ✕ Delete · ☰ Details, all on one row (six chips at most) | drafting · drafting · drafting · collapses it · confirm → removed · call browser |

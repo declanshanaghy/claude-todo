@@ -372,7 +372,7 @@ test('Auto settles the prompt itself and runs it with no questions, planning mul
   await ui.unmount()
 })
 
-test('a fired todo never says "no prompt yet": the hint says whether the chat asks or settles it alone', async ($, on) => {
+test('a fired todo says whether the chat asks or settles its prompt alone', async ($, on) => {
   const submitted: string[] = []
   const db = seeded([aTodo(1, 'Fix kitty tab titles'), aTodo(2, 'Count md files')])
   engine(on, submitted, undefined, false, { db })
@@ -380,7 +380,6 @@ test('a fired todo never says "no prompt yet": the hint says whether the chat as
   await start($)
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   for (const n of [1, 2]) await ui.press({ key: `todo:${n}` })
-  expect(await ui.find({ type: 'Text', text: ' no prompt yet: ▶ Exec grills you first' })).toBeDefined()
   await ui.press({ key: 'act:1:auto' })
   expect(await ui.find({ type: 'Text', text: 'settling the prompt…' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: 'answer the questions in the chat…' })).toBeUndefined()
@@ -390,7 +389,6 @@ test('a fired todo never says "no prompt yet": the hint says whether the chat as
   expect(await ui.find({ type: 'Text', text: ' prompt being settled in the chat…' })).toBeDefined()
   expect(todoAt(db, 1)).toMatchObject({ status: 'drafting', isAuto: true })
   expect(todoAt(db, 2)).toMatchObject({ status: 'drafting', isAuto: false })
-  expect(await ui.find({ type: 'Text', text: /no prompt yet/ })).toBeUndefined()
   await ui.unmount()
 })
 
@@ -3346,7 +3344,7 @@ test('level 1 shows the prompt in 2 lines, a done todo its summary, the actions,
   await start($)
   const ui = await mountAll($, { bodyColumns: 50 })
   await ui.press({ key: 'todo:1' })
-  expect(await ui.find({ type: 'Text', text: ' no prompt yet: ▶ Exec grills you first' })).toBeDefined()
+  expect(await levelRows(ui, 1, 2)).toHaveLength(1)
   expect(await ui.find({ type: 'Button', key: 'subs:1' })).toBeUndefined()
   await ui.press({ key: 'todo:2' })
   // 50 columns less the padding, the indent and a cell, quoted, cut to 2 lines.
@@ -3769,7 +3767,7 @@ test('/todo tooltips off drops every hover label, on brings them back, and the b
   expect(JSON.stringify(exec)).toContain('"inverse":true')
   await $.ui.focus({ component: 'Pane', requestId: 'todo', plugin: 'todo', element: 'act:1:rename', origin: { kind: 'person' } })
   const first = (await levelRows(ui, 1, 2))[0]
-  expect(first === undefined ? '' : textsIn({ children: [first] }).join('')).toBe(' ✎ Rename: give the todo a new title')
+  expect(first === undefined ? '' : textsIn({ children: [first] }).join('')).toContain('✎ ] ✕  ☰ Rename: give the todo a new title')
   expect(blankRows(await ui.findAll({ type: 'Box' }))).toEqual([])
   // Only the labels went: every other Box is still drawn.
   expect((await ui.findAll({ type: 'Box' })).length).toBe(rows - all)
@@ -3814,7 +3812,7 @@ test('/todo tooltips off outlives the session: a later one starts with the hover
 
 test('focusing a chip puts its word and what it does in the hint line, at the same line count; unfocusing restores the hint', async ($, on) => {
   const long = 'Make both statuslines read colors from the theme lib via a new generator, keeping their output byte for byte identical.'
-  const db = seeded([aTodo(1, 'Fresh'), aTodo(2, 'Long', { prompt: long })])
+  const db = seeded([aTodo(1, 'Settled', { prompt: 'p' }), aTodo(2, 'Long', { prompt: long })])
   engine(on, [], undefined, true, { db })
   await start($)
   const ui = await mountAll($, { bodyColumns: 50 })
@@ -3833,7 +3831,6 @@ test('focusing a chip puts its word and what it does in the hint line, at the sa
 
   await focus('act:1:rename')
   expect(await hint(1)).toBe(' ✎ Rename: give the todo a new title')
-  expect(await ui.find({ type: 'Text', text: ' no prompt yet: ▶ Exec grills you first' })).toBeUndefined()
   expect(await level1(1)).toBe(before[0])
   // Another todo's level 1 is left as it was.
   expect(await hint(2)).toBeUndefined()
@@ -3855,8 +3852,36 @@ test('focusing a chip puts its word and what it does in the hint line, at the sa
   await ui.press({ key: 'act:1:cancel' })
   await focus('todo:1')
   expect(await hint(1)).toBeUndefined()
-  expect(await ui.find({ type: 'Text', text: ' no prompt yet: ▶ Exec grills you first' })).toBeDefined()
   expect([await level1(1), await level1(2)]).toEqual(before)
+  await ui.unmount()
+})
+
+test('a pending todo with no prompt shows only its chips, and the lit one says what it does on their row', async ($, on) => {
+  engine(on, [], undefined, true, { db: seeded([aTodo(1, 'Fresh')]) })
+  await start($)
+  const ui = await mountAll($, { bodyColumns: 50 })
+  await ui.press({ key: 'todo:1' })
+  const focus = (element: string) => $.ui.focus({ component: 'Pane', requestId: 'todo', plugin: 'todo', element, origin: { kind: 'person' } })
+  const rows = async () => await levelRows(ui, 1, 2)
+  // What follows the last chip on the last row.
+  const hint = async () => textsIn({ children: [(await rows()).at(-1)] }).at(-1) ?? ''
+  await focus('todo:1')
+  expect(await rows()).toHaveLength(1)
+  expect(await hint()).not.toContain(': ')
+  for (const [k, says] of [['exec', 'Exec: grill'], ['auto', 'Auto: run it'], ['details', 'Details: ']] as const) {
+    await focus(`act:1:${k}`)
+    expect(await rows()).toHaveLength(1)
+    expect(await hint()).toContain(says)
+    // Cut to what the chips leave of the row.
+    expect((await hint()).length).toBeLessThan(30)
+  }
+  // Its confirmation is the question and one row, lit or not.
+  await ui.press({ key: 'act:1:delete' })
+  await focus('act:1:deleteyes')
+  expect(await rows()).toHaveLength(2)
+  expect(await hint()).toContain('Delete: remove')
+  await focus('todo:1')
+  expect(await rows()).toHaveLength(2)
   await ui.unmount()
 })
 
