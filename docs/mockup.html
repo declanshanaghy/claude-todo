@@ -229,7 +229,7 @@ const SCRIPTS = {
   'explore-statusline': [
     say('Both statuslines hard-code their colors. I\'ll read each, then check what the theme lib already offers.'),
     call('Read','statusline-home.sh',{file_path:'~/.claude/statusline-home.sh'},'87 lines · sources _lib.sh? no — inlines 6 hex colors','0.2s'),
-    call('Bash','grep -rn theme ~/.claude/statusline-*.sh',{command:'grep -rn "theme" ~/.claude/statusline-*.sh'},'statusline-home.sh:12: THEME=cork\nstatusline-home.sh:31: # TODO pull from theme\nstatusline-work.sh:9: THEME=work\n… 14 matches','1.1s'),
+    call('Bash','grep -rn theme ~/.claude/statusline-*.sh',{command:'grep -rn "theme" ~/.claude/statusline-*.sh'},'statusline-home.sh:12: THEME=dark\nstatusline-home.sh:31: # TODO pull from theme\nstatusline-work.sh:9: THEME=work\n… 14 matches','1.1s'),
     call('Read','statusline-work.sh',{file_path:'~/.claude/statusline-work.sh'},'64 lines · same color block duplicated','0.2s'),
     call('Read','statusline.png',{file_path:'~/.claude/docs/statusline.png'},'[image image/png]','0.1s',{img:'statusline.png · 48 KB'}),
     say('## Findings\n\n- **6 colors** are inlined in each script\n- `THEME` is set but never read\n\n```sh\nC_ACCENT="#d97757"\n```\n\nA generator can replace both blocks.'),
