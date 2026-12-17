@@ -39,13 +39,11 @@ export type Todo = {
   // Its agent can't be woken again (stopped by the person, or taken over from
   // another session): ▶ Resume starts a fresh agent on the work it kept.
   isAgentGone?: boolean
-  // Set when ▶ Exec, ⚡ Auto or 🔥 Fire last fired it: whether that run skips
-  // every question, so the hint while it's drafting reads its mode.
-  isAuto?: boolean
 }
 
 // A prompt the host refused because the session was stopped, held until the
 // person's next message, with the todo's state before it went into the chat.
+// 🔥 Fire's, which belongs to no todo, is held as todo 0.
 export type Queued = { n: number; text: string; status: TodoStatus; taskId?: string; runId?: string }
 
 // A worktree a todo's agent left behind, found by its agent id in git.

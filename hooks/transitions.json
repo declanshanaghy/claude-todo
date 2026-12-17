@@ -3,7 +3,7 @@
   "transitions": [
     { "from": "[*]", "to": "pending", "by": "＋ add", "at": "register.tsx addTodo" },
 
-    { "from": "pending", "to": "drafting", "by": "▶ Exec · ⚡ Auto · 🔥 Fire · /todo exec", "at": "register.tsx execTodo" },
+    { "from": "pending", "to": "drafting", "by": "▶ Exec · /todo exec · mcp__todo__exec", "at": "register.tsx execTodo" },
     { "from": "stopped", "to": "drafting", "by": "▶ Exec · ↻ Restart · ⏵ Resume · /todo exec, restart, resume", "at": "register.tsx execTodo, restartTodo, resumeTodo" },
     { "from": "failed", "to": "drafting", "by": "▶ Exec · ↻ Restart · ⏵ Resume · /todo exec, restart, resume", "at": "register.tsx execTodo, restartTodo, resumeTodo" },
     { "from": "paused", "to": "drafting", "by": "⏵ Resume · /todo resume (▶ Exec if it never ran)", "at": "register.tsx resumeTodo, execTodo" },

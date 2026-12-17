@@ -60,21 +60,15 @@ const PICK_MODEL = (t: Todo) => `   Then pick the model for each agent you will 
    - Tell the user the choice and why in one line; don't ask about it.
 `
 
-const RUN_STEPS = (t: Todo, cap: number, auto = false) => `Base branch: before launching, run git branch --show-current in the main checkout; that branch is <base>. If git status there shows uncommitted changes, tell the user in one line that the todo won't see them, then go on.
+const RUN_STEPS = (t: Todo, cap: number) => `Base branch: before launching, run git branch --show-current in the main checkout; that branch is <base>. If git status there shows uncommitted changes, tell the user in one line that the todo won't see them, then go on.
 3. Classify the final prompt:
    - simple: one coherent piece of work a single agent can finish without coordination
    - multi-step: separable subtasks, or several files/areas that parallel writers should change
 ${PICK_MODEL(t)}4. Simple → call mcp__todo__update {n: ${t.n}, mode: "agent", status: "running", model: "<model>: <why, in a few words>"}, then launch Agent with run_in_background: true, model: "<model>", isolation: "worktree", a description starting "[todo:${t.n}] ", and the final prompt plus any context it needs and the git rules below. The agent lands its own work. Do not wait for it.
 5. Multi-step → call mcp__todo__update {n: ${t.n}, mode: "workflow", status: "planning"}, then:
-${
-  auto
-    ? `   a. Auto mode: no plan mode and no questions. Settle every open point yourself with the best-effort default the repo and this session suggest, and note each default you chose.
-   b. Write the plan in the chat: a mermaid execution tree (waves, which agents are writers in worktrees, the merge step), a subtask table with each agent's model and why, and the defaults you chose. Don't ask for approval.
-   c. Straight away, call Workflow with an inline script:`
-    : `   a. EnterPlanMode. Take what the final prompt settles as given and don't ask it again; ask with AskUserQuestion only what splitting the work into subtasks newly opens.
+   a. EnterPlanMode. Take what the final prompt settles as given and don't ask it again; ask with AskUserQuestion only what splitting the work into subtasks newly opens.
    b. Write the plan: a mermaid execution tree (waves, which agents are writers in worktrees, the merge step) and a subtask table with each agent's model and why. ExitPlanMode for approval.
-   c. On approval, call Workflow with an inline script:`
-}
+   c. On approval, call Workflow with an inline script:
       - meta.name "todo-${t.n}-<slug>"; meta.phases "Wave 1" … "Wave K"
       - every agent() gets label "w<K>:<name>" and phase "Wave <K>"; every agent that changes files gets isolation: "worktree" and a label ending "@wt"
       - every agent() gets model: "<the model picked for its part>"; the merge agent's is never cheaper than the dearest writer's
@@ -96,23 +90,49 @@ ${TAG_RULES(t.n)}`
 // grill-me skill, handed that text as it is, and the decisions they confirm
 // become the prompt. One that ran before is interviewed afresh, its last prompt
 // given as background. The skill is the person's own install, so without it
-// Claude interviews them the same way unaided. Auto mode (⚡, 🔥) asks nothing:
-// Claude goes through the same decisions and takes its own recommendation for
-// each.
+// Claude interviews them the same way unaided. The person can end it
+// whenever they like ("move on"): what is open then takes Claude's own
+// recommendation.
 const GRILL = (t: Todo) =>
   `1. Settle with the user what work this todo needs, before planning or launching anything. Straight away call the Skill tool with {skill: "grill-me", args: ${JSON.stringify(t.title)}} and follow it to its end. That text is the user's own: don't rewrite it first, and don't offer drafted prompts to pick from.${t.prompt === undefined ? '' : `
    - It was run before, with this prompt: background for the interview, not settled decisions. ${t.prompt}`}
    - If there is no grill-me skill, interview the user the same way yourself: look up every fact you can, ask only the decisions that are theirs, with AskUserQuestion rounds (up to 4 questions each, your recommended option first), until nothing is open or silently assumed; then show the decisions and ask for a final confirmation.
    - Change no files meanwhile: only look things up.
+   - The user ends the interview whenever they choose: "finished grilling", "move on", "next", "that's enough" or anything to that effect, typed or given as an answer, means they are done and is itself the final confirmation. Ask nothing more, in planning either (a plan still gets its approval): settle whatever is open with the option you would have recommended, and list those defaults in one line and in the final prompt.
    - The interview's final confirmation is the go-ahead: once the user gives it, write the final prompt from the decisions, as a whole, self-contained task for an agent that hasn't seen this conversation (what to change, where, every decision made, and how to tell it's done), and go on without asking again. If they decide the work isn't worth doing, treat it as a dismissed question (below).`
 
-const SETTLE = `1. Auto mode: don't ask the user anything, and don't call the grill-me skill, which is an interview. Go through the decisions it would have raised yourself: work out what the todo's text leaves open, look up every fact you can (the repo, this session's recent work), and settle the rest with the option you would have recommended. Write the final prompt from that, as a whole, self-contained task for an agent that hasn't seen this conversation, noting each default you chose, and go on with it.`
-
-export function execPrompt(t: Todo, cap: number, auto = false): string {
-  return `[todo] Execute todo #${t.n} "${t.title}"${auto ? ' in auto mode' : ''}. Follow this protocol exactly.
-${auto ? SETTLE : GRILL(t)}
+export function execPrompt(t: Todo, cap: number): string {
+  return `[todo] Execute todo #${t.n} "${t.title}". Follow this protocol exactly.
+${GRILL(t)}
 2. Call mcp__todo__update {n: ${t.n}, prompt: "<the final prompt>"}.
-${RUN_STEPS(t, cap, auto)}`
+${RUN_STEPS(t, cap)}`
+}
+
+// 🔥 Fire: an agent picks what to work on, then Claude grills the person on each
+// pick and launches it, one at a time. Each pick goes through mcp__todo__exec,
+// so it runs the same protocol as ▶ Exec, and the next one starts only once the
+// person is done with the one before. `free` is how many more agents may run.
+const oneTodo = (t: Todo) => `   - #${t.n} ${JSON.stringify(t.title)}${t.prompt === undefined ? '' : `: ${t.prompt}`}`
+
+export function firePrompt(list: readonly Todo[], free: number): string {
+  const pending = list.filter(t => t.status === 'pending')
+  const busy = list.filter(t => ['drafting', 'planning', 'running', 'paused', 'blocked'].includes(t.status))
+  return `[todo] Fire: have an agent pick the next todos to work on, then grill the user on each pick and launch it, one at a time. Follow this protocol exactly.
+If a todo is still being grilled or planned in this chat, or an earlier Fire still has picks waiting, finish those first.
+1. Launch one Agent and wait for its answer (run_in_background: false; if it runs in the background all the same, go on when its answer arrives), with model: "sonnet" and the description "Pick the next todos". It only reads: it changes no files and runs no todo. Give it the two lists below and have it look at the repo (its docs, its code, recent commits) to choose:
+   - first, the todo best worked on now: what matters most, what other todos wait on, and what is ready to start. Its number and age alone are no reason.
+   - then any others that can run in parallel with it, with each other and with the work already under way: they would not change the same files, and none needs another's result. If in doubt, leave it out; one pick is a fine answer.
+   - at most ${free} in all, best first, each with its number and a one-line reason.
+Pending todos to choose from:
+${pending.map(oneTodo).join('\n')}
+Already under way, not to be picked:
+${busy.map(oneTodo).join('\n') || '   - none'}
+2. Show the user the picks in order, with the reasons, in a short table. Don't ask them to approve it.
+3. Take the picks one at a time, in order. Call mcp__todo__exec {n: <the pick>} and end your turn: its own protocol arrives as the next prompt, and starts by grilling the user. Never have two in the interview at once.
+   - The user says when a pick's grilling is done: "finished grilling", "move on", "next" or anything to that effect. Then launch its work as its protocol says, and once that runs in the background, don't wait for it to finish: call mcp__todo__exec for the next pick and end your turn.
+   - If the user drops a pick (dismisses its questions, or decides against it), that ends only that todo: go on to the next. If mcp__todo__exec refuses one, say why in one line and go on to the next.
+   - If the user asks to stop firing, leave the picks that remain as they are.
+4. After the last pick, say in one line which todos were launched and which were not.`
 }
 
 export function restartPrompt(t: Todo, cap: number): string {

@@ -390,11 +390,11 @@ const later = (ms, fn) => setTimeout(fn, ms);
 // ▶ Exec: the grill-me skill asks the decisions that are yours, then for a
 // final confirmation; the decisions become the prompt.
 function execTodo(t){
-  const was=t.status; t.status='drafting'; t.isAuto=false; t.confirm=null; t.justStopped=false; render();
+  const was=t.status; t.status='drafting'; t.confirm=null; t.justStopped=false; render();
   chat('user', `/todo exec ${t.n}`);
   chat('tool', `Skill(grill-me · ${esc(t.title)})`);
   const kitty = t.title.startsWith('Fix kitty'), migrate = t.title.startsWith('Migrate');
-  const dismissed = () => { t.status=was; chat('sys', `todo: exec #${t.n} dismissed; back to ${was}`); render(); };
+  const dismissed = () => { t.status=was; chat('sys', `todo: exec #${t.n} dismissed; back to ${was}`); render(); later(300, nextPick); };
   const opts = kitty ? [
       {label:'Dir · process (Recommended)', desc:'Show "{index}: <cwd basename> · <process>" in kitty tab titles on home + work profiles, then reload kitty.', build:'kittyTree', mode:'workflow'},
       {label:'Dir · process · git branch', desc:'As 1, plus the git branch via a custom tab_bar.py draw_title; keep powerline style.', build:'kittyTree', mode:'workflow'},
@@ -409,42 +409,38 @@ function execTodo(t){
       const chosen = o.custom ? {desc:o.label, build: kitty?'kittyTree':migrate?'statusline':'countmd', mode: kitty||migrate?'workflow':'agent'} : o;
       chat('user', esc(o.label));
       chat('claude', `Decisions for <b>#${t.n}</b>: ${esc(chosen.desc)}`);
-      later(400, ()=> ask('Confirm', 'Nothing is left open. Go ahead on these decisions?', [{label:'Yes, go', desc:'They become the prompt, and the work starts.'}, {label:'Not now', desc:`Put #${t.n} back to ${was}.`}], c => {
+      later(400, ()=> ask('Confirm', 'Nothing is left open. Go ahead on these decisions?', [{label:'Yes, go', desc:'They become the prompt, and the work starts. Typing "move on" at any point does the same.'}, {label:'Not now', desc:`Put #${t.n} back to ${was}.`}], c => {
         chat('user', esc(c.label));
         if(c.label==='Not now'){ dismissed(); return; }
         t.prompt=chosen.desc; later(400, ()=> classify(t, chosen));
       }, dismissed));
     }, dismissed);
 }
-// ⚡ Auto / `/todo exec auto`: the same run with no questions. Claude takes its
-// own recommendation for each decision and, for multi-step work, launches its
-// plan on stated defaults without plan-mode approval.
-function autoExec(t){
-  t.status='drafting'; t.isAuto=true; t.confirm=null; t.expanded=true; render();
-  chat('claude', `Auto mode: settling what <b>#${t.n} ${esc(t.title)}</b> leaves open and launching it, no questions asked.`);
-  const kitty=t.title.startsWith('Fix kitty'), multi=kitty||t.title.startsWith('Migrate');
-  const build=kitty?'kittyTree':t.title.startsWith('Migrate')?'statusline':'countmd', mode=multi?'workflow':'agent';
-  t.prompt=t.prompt||t.title;
-  later(500, ()=>{
-    startTodo(t, build, mode);
-    chat('tool', mode==='workflow' ? `Workflow(todo-${t.n} · ${build} · defaults stated in the plan)\n<span class="out">  ⎿ running in background · run ${t.runId} · ${t.agents.length} agents / cap ${CAP}</span>` : `Agent([todo:${t.n}] ${esc(t.title)})\n<span class="out">  ⎿ running in background</span>`);
-    toast(`▶ #${t.n} launched`); render();
-  });
-}
-// 🔥 Fire (fireBlock/fireNext in hooks/register.tsx): `/todo exec auto` with no
-// target, dimmed (never hidden) while nothing is pending or the running agents
-// fill the cap; a press then only toasts why.
-const nextRunnable = () => S.todos.filter(t=>t.status==='pending').sort((a,b)=>a.n-b.n)[0];
+// 🔥 Fire (fireBlock/fireTodos in hooks/register.tsx): an agent picks what to run
+// next, then each pick is grilled and launched in turn. Dimmed (never hidden)
+// while nothing is pending or the running agents fill the cap; a press then
+// only toasts why.
 function fireBlock(){
-  if(!nextRunnable()) return 'No pending todo to run.';
+  if(!S.todos.some(t=>t.status==='pending')) return 'No pending todo to run.';
   const live=S.todos.flatMap(t=>t.agents).filter(a=>a.status==='running').length;
   return live>=CAP ? `The agent cap is reached (${live} of ${CAP} running).` : null;
 }
-function fireNext(){ const why=fireBlock(); if(why){ toast(why); return; } autoExec(nextRunnable()); }
+let picks=[];
+function fireTodos(){
+  const why=fireBlock(); if(why){ toast(why); return; }
+  chat('tool', 'Agent(Pick the next todos)'); toast('🔥 picking what to run next');
+  later(600, ()=>{
+    picks=S.todos.filter(t=>t.status==='pending').slice(0,2);
+    chat('claude', `Picked ${picks.map(t=>`<b>#${t.n} ${esc(t.title)}</b>`).join(', then ')}: ${picks.length>1?'they touch different files, so they can run side by side':'the best one to take on now'}.`);
+    nextPick();
+  });
+}
+// Once a pick is launched or dropped, the next one's grilling starts.
+function nextPick(){ const t=picks.shift(); if(!t) return; if(t.status!=='pending'){ nextPick(); return; } t.expanded=true; execTodo(t); }
 function classify(t, chosen){
   if(chosen.mode==='agent'){
     chat('claude', `Classified <span class="gr">simple</span>: one step, no subtasks → single background agent.`);
-    later(300, ()=>{ startTodo(t, chosen.build, 'agent'); chat('tool', `Agent([todo:${t.n}] ${esc(t.title)})\n<span class="out">  ⎿ running in background</span>`); toast(`▶ #${t.n} launched`); render(); });
+    later(300, ()=>{ startTodo(t, chosen.build, 'agent'); chat('tool', `Agent([todo:${t.n}] ${esc(t.title)})\n<span class="out">  ⎿ running in background</span>`); toast(`▶ #${t.n} launched`); render(); later(300, nextPick); });
     return;
   }
   t.status='planning'; render();
@@ -473,8 +469,8 @@ function showPlan(t, chosen){
       chat('user','Yes, fire it'); chat('sys','⏸ plan mode off');
       startTodo(t, chosen.build, 'workflow');
       chat('tool', `Workflow(todo-${t.n} · ${chosen.build})\n<span class="out">  ⎿ running in background · run ${t.runId} · ${t.agents.length} agents / cap ${CAP}</span>`);
-      toast(`▶ #${t.n} launched`); t.expanded=true; render();
-    }, () => { t.status='pending'; chat('sys','⏸ plan mode off · exec dismissed'); render(); });
+      toast(`▶ #${t.n} launched`); t.expanded=true; render(); later(300, nextPick);
+    }, () => { t.status='pending'; chat('sys','⏸ plan mode off · exec dismissed'); render(); later(300, nextPick); });
 }
 function pauseTodo(t){
   t.status='paused'; t.agents.forEach(a=>{ if(a.status==='running'){ a.status='paused'; a.calls.forEach(c=>{ if(c.state==='run') c.state='paused'; }); } });
@@ -529,10 +525,10 @@ function press(fid){
   else if(kind==='fold'){ const k=fid.slice(5); if(k==='earlier') S.earlier++; else if(S.unfold.has(k)) S.unfold.delete(k); else S.unfold.add(k); }
   else if(kind==='view'){ S.view=id; S.fid='back'; }
   else if(kind==='back'){ S.view=null; }
-  else if(kind==='fire'){ chat('user','/todo exec auto'); fireNext(); }
+  else if(kind==='fire'){ chat('user','/todo fire'); fireTodos(); }
   else if(kind==='act'){
     const t=findTodo(id);
-    ({ exec:()=>execTodo(t), auto:()=>autoExec(t), pause:()=>pauseTodo(t), resume:()=>resumeTodo(t),
+    ({ exec:()=>execTodo(t), pause:()=>pauseTodo(t), resume:()=>resumeTodo(t),
        stop:()=>{ t.confirm='stop'; S.fid='act:'+t.id+':keep'; },
        keep:()=>{ t.confirm=null; S.fid='act:'+t.id+':stop'; },
        stopyes:()=>stopTodo(t),
@@ -567,7 +563,7 @@ function B(fid, inner, cls='', ind=''){ return `<span class="btn ${cls} ${S.area
 // Details (its own cyan, as it moves no status), 'edit' for Rename, or 'stay'.
 // A chip draws only its symbol (CHIP there); the word is its label, its hover label, and with
 // `does` the todo's hint line while the ring is on it.
-const CHIP={Exec:['▶','grill you on what it needs, then run it'],Auto:['⚡',"run it on Claude's own defaults, asking nothing"],Fire:['🔥','auto-run the lowest-numbered pending todo'],Rename:['✎','give the todo a new title'],Restart:['↻','run it again with the same prompt'],Resume:['⏵','pick its run up where it left off'],Land:['⇡','retry landing its finished branch'],Pause:['⏸','halt it, keeping its run to resume'],Stop:['■','execution halts; the todo is kept'],Delete:['✕','remove the todo for good'],Takeover:['⇄',"it's marked stopped here; its run in the other session isn't stopped"],Details:['☰','browse its prompt, subtasks and calls'],Reset:['↺','take it back from the chat'],Keep:['↩','leave it as it is'],Cancel:['↩','leave it as it is'],Back:['↩','back to the list'],Leave:['✓','fold it away as it is']};
+const CHIP={Exec:['▶','grill you on what it needs, then run it'],Fire:['🔥','have an agent pick what to run next, then grill you on each'],Rename:['✎','give the todo a new title'],Restart:['↻','run it again with the same prompt'],Resume:['⏵','pick its run up where it left off'],Land:['⇡','retry landing its finished branch'],Pause:['⏸','halt it, keeping its run to resume'],Stop:['■','execution halts; the todo is kept'],Delete:['✕','remove the todo for good'],Takeover:['⇄',"it's marked stopped here; its run in the other session isn't stopped"],Details:['☰','browse its prompt, subtasks and calls'],Reset:['↺','take it back from the chat'],Keep:['↩','leave it as it is'],Cancel:['↩','leave it as it is'],Back:['↩','back to the list'],Leave:['✓','fold it away as it is']};
 const SYM=Object.fromEntries(Object.entries(CHIP).map(([w,[sym]])=>[w,sym]));
 const sentence = l => { const d=CHIP[l][1]; return d[0].toUpperCase()+d.slice(1)+'.'; };
 // The word each drawn act: chip carries, by its fid, for the hint line.
@@ -580,7 +576,7 @@ function actRow(t){
   if(t.confirm==='stop') return `<div class="row ind2 confirm">Stop #${t.n}? ${sentence('Stop')} </div><div class="row ind2 confirm">${a('stopyes','Stop','stopped')} ${a('keep','Keep')}</div>`;
   if(t.confirm==='delete') return `<div class="row ind2 confirm">Delete "#${t.n} ${esc(t.title)}"?${t.branch?` Its branch ${esc(t.branch)} stays.`:''} </div><div class="row ind2 confirm">${a('deleteyes','Delete','danger')} ${a('cancel','Cancel')}</div>`;
   switch(t.status){
-    case 'pending': return `<div class="row ind2">${a('exec','Exec','running')} ${a('auto','Auto','running')} ${a('rename','Rename','edit')} ${a('delete','Delete','danger')} ${det}</div>`;
+    case 'pending': return `<div class="row ind2">${a('exec','Exec','running')} ${a('rename','Rename','edit')} ${a('delete','Delete','danger')} ${det}</div>`;
     case 'running': return `<div class="row ind2">${a('pause','Pause','paused')} ${a('stop','Stop','stopped')} ${det}</div>`;
     case 'paused':  return `<div class="row ind2">${a('resume','Resume','running')} ${a('stop','Stop','stopped')} ${det}</div>`;
     case 'stopped': return `<div class="row ind2 ${t.justStopped?'followup':''}">${a('resume2','Resume','running')} ${a('exec','Exec','running')} ${a('restart','Restart','drafting')}${t.justStopped?' '+a('leave','Leave'):''} ${a('delete','Delete','danger')} ${det}</div>`;
@@ -588,7 +584,7 @@ function actRow(t){
     case 'blocked': return `<div class="row ind2">${a('land','Land','running')} ${a('delete','Delete','danger')} ${det}</div>`;
     // At rest, so it can go: Delete removes the todo only, never the branch its run left.
     case 'done': return `<div class="row ind2">${a('delete','Delete','danger')} ${det}</div>`;
-    case 'drafting': return `<div class="row ind2 dim">${t.agents.length ? 'continuing in the chat…' : t.isAuto ? 'settling the prompt…' : 'answer the questions in the chat…'}</div>`;
+    case 'drafting': return `<div class="row ind2 dim">${t.agents.length ? 'continuing in the chat…' : 'answer the questions in the chat…'}</div>`;
     case 'planning': return `<div class="row ind2 dim">planning in the chat…</div>`;
     default: return '';
   }
@@ -779,10 +775,10 @@ document.addEventListener('keydown', e => {
     const el=document.getElementById('prompt'); const v=el.value.trim(); el.value=''; if(!v) return;
     let m;
     if(m=v.match(/^\/todo\s+add\s+(.+)/)){ chat('user',esc(v)); const n=addTodo(m[1]); chat('sys',`todo: added #${n} ${esc(m[1])}`); render(); }
-    else if(/^\/todo\s+exec\s+auto$/.test(v)){ chat('user',esc(v)); fireNext(); }
+    else if(/^\/todo\s+fire$/.test(v)){ chat('user',esc(v)); fireTodos(); }
     else if(m=v.match(/^\/todo\s+exec\s+#?(\d+)/)){ const t=S.todos.find(x=>x.n===+m[1]); if(t && (t.status==='pending'||t.status==='stopped'||t.status==='failed')) { t.expanded=true; execTodo(t); } else { chat('user',esc(v)); chat('sys', !t ? `todo: no #${m[1]}` : `todo: #${t.n} is ${t.status}`); } }
     else if(/^\/todo\s*(list)?$/.test(v)){ chat('user',esc(v)); chat('sys','todo: pane opened'); focusPane(); }
-    else if(m=v.match(/^\/todo\s+(?!(?:list|show|noshow|add|exec|auto|resume|land|pause|stop|restart|reset|delete|takeover|rename|leave|details)(?:\s|$))(.+)/)){ chat('user',esc(v)); const n=addTodo(m[1]); chat('sys',`todo: added #${n} ${esc(m[1])}`); render(); }
+    else if(m=v.match(/^\/todo\s+(?!(?:list|show|noshow|add|exec|fire|resume|land|pause|stop|restart|reset|delete|takeover|rename|leave|details)(?:\s|$))(.+)/)){ chat('user',esc(v)); const n=addTodo(m[1]); chat('sys',`todo: added #${n} ${esc(m[1])}`); render(); }
     else { chat('user',esc(v)); chat('sys','(mockup: only /todo commands are simulated)'); }
   }
 });

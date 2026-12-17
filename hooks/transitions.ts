@@ -19,7 +19,7 @@ export const TABLE: { about: string; transitions: Move[] } = {
     {
       "from": "pending",
       "to": "drafting",
-      "by": "▶ Exec · ⚡ Auto · 🔥 Fire · /todo exec",
+      "by": "▶ Exec · /todo exec · mcp__todo__exec",
       "at": "register.tsx execTodo"
     },
     {

@@ -8,7 +8,7 @@ import { imageRefs, splitImages, thumbnail } from './images'
 import { DEFAULT_VIEW, OLD_DEFAULT_VIEW, SUMMARY, statusToast, tallyText } from './marks'
 import { type Chip, INFLIGHT, canMove, canResume, isOwnedElsewhere, moveRefusal, offers } from './moves'
 import { drawPane, focusOrder, listWindow, rehome, showRow } from './pane'
-import { execPrompt, landPrompt, restartPrompt, resumePrompt } from './protocol'
+import { execPrompt, firePrompt, landPrompt, restartPrompt, resumePrompt } from './protocol'
 
 export const PANE = 'todo'
 
@@ -149,7 +149,7 @@ const isTodo = (t: unknown): t is Todo =>
 // any pending todo, and stored drafts are dropped.
 function todosIn(rows: readonly unknown[]): Todo[] {
   return rows.filter(isTodo).map(t => {
-    const { drafts: _d, promptingAt: _p, ...kept } = t as Todo & { drafts?: unknown; promptingAt?: unknown }
+    const { drafts: _d, promptingAt: _p, isAuto: _a, ...kept } = t as Todo & { drafts?: unknown; promptingAt?: unknown; isAuto?: unknown }
     return (kept.status as string) === 'prompting' ? assign<Todo>(kept, { status: 'pending', owner: undefined }) : kept
   })
 }
@@ -708,8 +708,8 @@ export const VERBS: readonly { verb: string; also?: readonly string[]; use: stri
   { verb: 'show', also: ['', 'list'], use: '/todo [show|list]', means: 'open and focus the pane' },
   { verb: 'noshow', use: '/todo noshow', means: 'close the pane until /todo show' },
   { verb: 'add', use: '/todo [add] <title>', means: 'store a todo; add only before a verb word' },
-  { verb: 'exec', use: '/todo exec [auto] <n|title>', means: 'grill you on a todo, then run it; auto asks nothing' },
-  { verb: 'auto', use: '/todo auto [<n|title>]', means: 'exec auto, by default the next pending' },
+  { verb: 'exec', use: '/todo exec <n|title>', means: 'grill you on a todo, then run it' },
+  { verb: 'fire', use: '/todo fire', means: 'an agent picks what to run, then exec each' },
   { verb: 'resume', use: '/todo resume <n|title>', means: 'pick a paused or stopped todo up' },
   { verb: 'land', use: '/todo land <n|title>', means: "retry landing a blocked todo's branch" },
   { verb: 'pause', use: '/todo pause <n|title>', means: 'pause a running todo' },
@@ -810,7 +810,7 @@ async function submit($: $, t: Todo, text: string) {
     $.ui.toast(`#${t.n} queued: it starts after your next message`)
     return QUEUED
   }
-  await patchTodo($, t.n, x => assign(x, { status: t.status, taskId: t.taskId, runId: t.runId, prompt: t.prompt, isAuto: t.isAuto }))
+  await patchTodo($, t.n, x => assign(x, { status: t.status, taskId: t.taskId, runId: t.runId, prompt: t.prompt }))
   $.ui.toast(`#${t.n} didn't start: ${r.drop}`)
   return r.drop
 }
@@ -822,6 +822,11 @@ async function flushQueued($: $) {
   if (waiting.length === 0) return
   await update($, queued, () => [])
   for (const q of waiting) {
+    // Fire looks at the backlog afresh, as it may have changed meanwhile.
+    if (q.n === FIRE) {
+      await fireTodos($)
+      continue
+    }
     const t = (await read($, todos)).find(x => x.n === q.n)
     if (t?.status !== 'drafting') continue
     // A refusal now reverts to what the todo was before it was queued.
@@ -861,7 +866,7 @@ function resumeRefusal(t: Todo) {
 
 export const USAGE = `Usage: ${VERBS.map(v => v.use).join(' · ')}`
 
-// The chips with a /todo verb of their own name beyond exec, auto and resume,
+// The chips with a /todo verb of their own name beyond exec and resume,
 // which have theirs above. Each acts through the function its chip calls,
 // once offers() (moves.ts) says the todo's row offers that chip.
 const CHIP_VERBS: readonly Chip[] = ['pause', 'stop', 'land', 'restart', 'reset', 'delete', 'takeover', 'rename', 'leave', 'details']
@@ -938,90 +943,84 @@ async function chipCommand($: $, verb: Chip, words: readonly string[]) {
   }
 }
 
-// The todo `/todo exec auto` runs when it names none: the next by priority,
-// which for now is the lowest-numbered pending one.
-export const nextRunnable = (list: readonly Todo[]) =>
-  list.filter(t => t.status === 'pending').sort((a, b) => a.n - b.n)[0]
-
 export const NONE_PENDING = 'No pending todo to run.'
 
-// What 🔥 Fire would do now: the todo it launches, or why it can't launch
-// one. Nothing pending (a stopped or failed one, which only ▶ Exec restarts,
-// is skipped), or this directory's live agents
-// already fill the cap. The header's dimmed look (fireBlock) and a press
-// (fireNext) both read this, so the chip is dimmed exactly when a press
-// would only say why.
-export function fireTarget(list: readonly Todo[], nodes: readonly AgentNode[], cap: number): Todo | string {
-  const t = nextRunnable(list)
-  if (!t) return NONE_PENDING
-  const live = nodes.filter(a => a.status === 'running').length
-  return live >= cap ? `The agent cap is reached (${live} of ${cap} running).` : t
-}
+const freeSlots = (nodes: readonly AgentNode[], cap: number) => cap - nodes.filter(a => a.status === 'running').length
 
-// Why 🔥 Fire can't launch the next todo right now, or null when it can.
+// Why 🔥 Fire has nothing to do right now, or null when it has: nothing is
+// pending (a stopped or failed todo, which only ▶ Exec restarts, doesn't
+// count), or this directory's live agents already fill the cap. The header's
+// dimmed look and a press both read this, so the chip is dimmed exactly when a
+// press would only say why.
 export function fireBlock(list: readonly Todo[], nodes: readonly AgentNode[], cap: number): string | null {
-  const to = fireTarget(list, nodes, cap)
-  return typeof to === 'string' ? to : null
+  if (!list.some(t => t.status === 'pending')) return NONE_PENDING
+  const free = freeSlots(nodes, cap)
+  return free > 0 ? null : `The agent cap is reached (${cap - free} of ${cap} running).`
 }
 
-// 🔥 Fire: what `/todo exec auto` with no target does, from the pane, where a
-// press may submit at once. Pressed while blocked, it says why instead.
-export async function fireNext($: $) {
-  const to = fireTarget(await read($, todos), await read($, agents), await read($, cpuCap))
-  if (typeof to === 'string') {
-    $.ui.toast(to)
-    return to
+// The todo number a held Fire prompt is queued under: it belongs to no todo.
+const FIRE = 0
+
+// 🔥 Fire: has Claude send an agent to pick what to work on next, then grill
+// the person on each pick and launch it (firePrompt). No todo moves here: each
+// pick moves when Claude executes it. Pressed while blocked, it says why.
+export async function fireTodos($: $) {
+  const [list, nodes, cap] = [await read($, todos), await read($, agents), await read($, cpuCap)]
+  const why = fireBlock(list, nodes, cap)
+  if (why !== null) {
+    $.ui.toast(why)
+    return
   }
-  return execTodo($, to, true)
+  const r = await $.prompt.submit({ text: firePrompt(list, freeSlots(nodes, cap)) })
+  if (r.drop === undefined) $.ui.toast('🔥 picking what to run next')
+  else if (isStopStanding(r.drop)) {
+    await update($, queued, l => [...l.filter(q => q.n !== FIRE), { n: FIRE, text: '', status: 'pending' as const }])
+    $.ui.toast('🔥 queued: it starts after your next message')
+  } else $.ui.toast(`🔥 didn't start: ${r.drop}`)
 }
 
-const execNote = (t: Todo, auto: boolean) =>
-  auto
-    ? `Auto-executing #${t.n} ${t.title}: Claude settles what it leaves open and launches it, no questions asked.`
-    : `Executing #${t.n} ${t.title}: answer the questions in the chat.`
+const execNote = (t: Todo) => `Executing #${t.n} ${t.title}: answer the questions in the chat.`
 
 // Why `t` can't be executed now, or undefined when it can, whatever asked
-// (▶ Exec, ⚡ Auto, 🔥 Fire, /todo exec).
+// (▶ Exec, /todo exec, mcp__todo__exec).
 const execBlock = (t: Todo) =>
   t.status === 'blocked' ? blockedNote(t) : !isRunnable(t) ? `#${t.n} is ${t.status}.` : undefined
 
 // /todo exec and mcp__todo__exec: refuses what can't run now, else starts
 // the exec. A hook's own submit would wait on the turn it holds (the command's,
 // or the tool call's), so the exec starts from a timer once the hook answered.
-function queueExec($: $, t: Todo, auto: boolean): { text: string; isQueued: boolean } {
+function queueExec($: $, t: Todo): { text: string; isQueued: boolean } {
   const why = execBlock(t)
   if (why !== undefined) return { text: why, isQueued: false }
   $.clock.after(0, () => {
     void (async () => {
       const now = (await read($, todos)).find(x => x.n === t.n)
-      if (now) await execTodo($, now, auto)
+      if (now) await execTodo($, now)
     })()
   })
-  return { text: execNote(t, auto), isQueued: true }
+  return { text: execNote(t), isQueued: true }
 }
 
 // Claude grills the person on the todo (the grill-me skill) until what it
-// needs is settled, then runs it. `auto` skips every question: Claude settles
-// the open points itself and, for multi-step work, plans on defaults and runs
-// it without plan-mode approval.
-export async function execTodo($: $, t: Todo, auto = false) {
+// needs is settled, then runs it.
+export async function execTodo($: $, t: Todo) {
   const why = execBlock(t)
   if (why !== undefined) {
     $.ui.toast(why)
     return why
   }
   // A move the guard refuses (the todo moved on meanwhile) starts nothing.
-  const held = await patchTodo($, t.n, x => ({ ...x, status: 'drafting', isAuto: auto }))
+  const held = await patchTodo($, t.n, x => ({ ...x, status: 'drafting' }))
   if (held !== undefined) return held
   await patchUi($, u => ({
     ...u,
     expanded: u.expanded.includes(`t${t.n}`) ? u.expanded : [...u.expanded, `t${t.n}`],
     justStopped: u.justStopped.filter(x => x !== t.n),
   }))
-  const drop = await submit($, t, execPrompt(t, await read($, cpuCap), auto))
+  const drop = await submit($, t, execPrompt(t, await read($, cpuCap)))
   if (drop === QUEUED) return `Queued #${t.n} ${t.title}: it starts after your next message.`
   if (drop !== undefined) return `#${t.n} didn't start: ${drop}`
-  return execNote(t, auto)
+  return execNote(t)
 }
 
 export async function restartTodo($: $, t: Todo) {
@@ -1133,7 +1132,7 @@ export async function resumeTodo($: $, t: Todo, via: Via = 'chip') {
   // Paused before it ever ran: there's no run to pick up, so it starts as
   // ▶ Exec would.
   if (t.status === 'paused' && !t.hasRun) {
-    await execTodo($, t, false)
+    await execTodo($, t)
     return
   }
   // A resumed Workflow replays finished agents from its journal and spawns the
@@ -1388,7 +1387,7 @@ export const register: Register = (on, options) => {
     await $.command.register({
       name: 'todo',
       description:
-        'Per-directory todos: /todo [add] <title> · /todo exec [auto] <n|title> · /todo auto [<n|title>] · /todo resume|land|pause|stop|restart|reset|delete|takeover|leave|details <n|title> · /todo rename <n> <new title> · /todo show · /todo noshow · /todo help',
+        'Per-directory todos: /todo [add] <title> · /todo exec <n|title> · /todo fire · /todo resume|land|pause|stop|restart|reset|delete|takeover|leave|details <n|title> · /todo rename <n> <new title> · /todo show · /todo noshow · /todo help',
     })
     await $.tool.register({
       name: 'update',
@@ -1435,12 +1434,11 @@ export const register: Register = (on, options) => {
     await $.tool.register({
       name: 'exec',
       description:
-        'Fire off a todo-pane todo: queue its exec, which starts once this turn ends. By default it grills the user in the chat on what the todo needs, then runs it, as ▶ Exec does; auto true, only when the user wants no questions, settles everything on your own best defaults, as ⚡ Auto does. A todo in flight, blocked or done is refused with why.',
+        'Fire off a todo-pane todo: queue its exec, which starts once this turn ends. It grills the user in the chat on what the todo needs, then runs it, as ▶ Exec does. A todo in flight, blocked or done is refused with why.',
       inputSchema: {
         type: 'object',
         properties: {
           n: { type: 'integer', description: 'Todo number' },
-          auto: { type: 'boolean', description: 'Run it without asking the user anything (default false)' },
         },
         required: ['n'],
       },
@@ -1487,9 +1485,8 @@ export const register: Register = (on, options) => {
     // after it: whoever typed it was asking how, not adding.
     if (isHelp(said)) return { text: HELP }
     const isBare = !TODO_VERBS.includes(said)
-    // `/todo auto …` is short for `/todo exec auto …`.
-    const verb = isBare ? 'add' : said === 'auto' ? 'exec' : said
-    const rest = isBare ? [said, ...words] : said === 'auto' ? ['auto', ...words] : words
+    const verb = isBare ? 'add' : said
+    const rest = isBare ? [said, ...words] : words
     const arg = rest.join(' ')
     if (verb === 'noshow') {
       await patchUi($, u => ({ ...u, isHidden: true }))
@@ -1511,13 +1508,17 @@ export const register: Register = (on, options) => {
       return { text: n === null ? 'Not added: the todo list could not be saved.' : `Added #${n} ${arg.trim()}` }
     }
     if (verb === 'exec') {
-      // `auto` may lead or trail the target: `exec auto 3` or `exec 3 auto`.
-      const auto = rest[0] === 'auto' || (rest.length > 1 && rest.at(-1) === 'auto')
-      const target = (auto ? (rest[0] === 'auto' ? rest.slice(1) : rest.slice(0, -1)) : rest).join(' ')
-      if (!auto && target === '') return { text: 'Usage: /todo exec [auto] <n|title>' }
-      const t = auto && target === '' ? nextRunnable(await read($, todos)) : await findTodo($, target)
-      if (!t) return { text: auto && target === '' ? NONE_PENDING : `No todo matches "${target}".` }
-      return { text: queueExec($, t, auto).text }
+      if (arg === '') return { text: 'Usage: /todo exec <n|title>' }
+      const t = await findTodo($, arg)
+      if (!t) return { text: `No todo matches "${arg}".` }
+      return { text: queueExec($, t).text }
+    }
+    if (verb === 'fire') {
+      const why = fireBlock(await read($, todos), await read($, agents), await read($, cpuCap))
+      if (why !== null) return { text: why }
+      // Submitted from a timer, as an exec is.
+      $.clock.after(0, () => void fireTodos($))
+      return { text: 'An agent is picking what to run next; Claude then grills you on each pick in the chat.' }
     }
     if (verb === 'resume') {
       // What the pane's ⏵ Resume does, for the todos it is offered on.
@@ -1533,7 +1534,7 @@ export const register: Register = (on, options) => {
           if (now && canResume(now)) await resumeTodo($, now)
         })()
       })
-      if (!t.hasRun && t.status === 'paused') return { text: execNote(t, false) }
+      if (!t.hasRun && t.status === 'paused') return { text: execNote(t) }
       return { text: `Resuming #${t.n} ${t.title}: Claude picks its work up in the chat.` }
     }
     if (isChipVerb(verb)) return { text: await chipCommand($, verb, rest) }
@@ -1599,12 +1600,12 @@ export const register: Register = (on, options) => {
     return said.startsWith('✕') ? { result: said } : { result: `#${t.n} not deleted: ${said}`, isError: true as const }
   }).catch(toolFailed)
 
-  // /todo exec [auto] <n>, from the model: the same check and the same timer.
+  // /todo exec <n>, from the model: the same check and the same timer.
   on('tool.call', { tool: 'mcp__todo__exec' as never }, async ($, e) => {
-    const { n, auto } = argsOf(e) as { n?: number; auto?: boolean }
+    const { n } = argsOf(e) as { n?: number }
     const t = (await read($, todos)).find(x => x.n === n)
     if (!t) return { result: `No todo #${n}.`, isError: true as const }
-    const { text, isQueued } = queueExec($, t, auto === true)
+    const { text, isQueued } = queueExec($, t)
     return isQueued ? { result: `Queued: ${text} It starts once this turn ends.` } : { result: text, isError: true as const }
   }).catch(toolFailed)
 

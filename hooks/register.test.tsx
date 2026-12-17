@@ -6,7 +6,7 @@ import type { Op } from './db'
 import { CHIP, CHIP_SYMBOL, DISABLED_FILL, DIVIDER, GREYS, MARK, STOP_RED, SUMMARY, type Tone, statusToast, toneColor, toneFocus } from './marks'
 import { TAIL, clampLines, headParts } from './pane'
 import { type Chip, movesFrom } from './moves'
-import { HELP, NONE_PENDING, TODO_VERBS, VERBS, fireBlock, fireTarget } from './register'
+import { HELP, NONE_PENDING, TODO_VERBS, VERBS, fireBlock } from './register'
 import { TABLE } from './transitions'
 
 const PANE = {
@@ -344,51 +344,19 @@ test('M2: Exec submits the exec protocol and marks the todo drafting', async ($,
   await ui.unmount()
 })
 
-test('Auto settles the prompt itself and runs it with no questions, planning multi-step work on defaults', async ($, on) => {
+test('saying "move on" or the like ends the grilling as its confirmation, the open points taking the recommended option', async ($, on) => {
   const submitted: string[] = []
   engine(on, submitted)
   await start($)
   await todo($, 'add Fix kitty tab titles')
-  await todo($, 'add Count md files')
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  const chip = await ui.find({ type: 'Button', key: 'act:1:auto' })
-  expect(chip?.props['label']).toBe('Auto')
-  const fill = (chip?.children ?? []).find((c): c is { props: Record<string, unknown> } => typeof c === 'object' && c !== null && 'props' in c)
-  expect(fill?.props['backgroundColor']).toBe(MARK.running.color)
-  await ui.press({ key: 'act:1:auto' })
-  await ui.press({ key: 'act:2:exec' })
-
-  const [auto, asked] = submitted as [string, string]
-  expect(auto).toContain('Execute todo #1 "Fix kitty tab titles" in auto mode')
-  expect(auto).toContain("don't call the grill-me skill")
-  expect(auto).toContain('mcp__todo__update {n: 1, prompt:')
-  expect(auto).toContain('isolation: "worktree"')
-  expect(auto).toContain('best-effort default')
-  for (const gone of ['AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode', 'On approval']) expect(auto).not.toContain(gone)
-  // Plain Exec still asks, and plans with the person.
-  for (const kept of ['AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode']) expect(asked).toContain(kept)
-  expect(asked).not.toContain('auto mode')
-  expect(await ui.find({ type: 'Button', key: 'act:1:reset' })).toBeDefined()
-  await ui.unmount()
-})
-
-test('a fired todo says whether the chat asks or settles its prompt alone', async ($, on) => {
-  const submitted: string[] = []
-  const db = seeded([aTodo(1, 'Fix kitty tab titles'), aTodo(2, 'Count md files')])
-  engine(on, submitted, undefined, false, { db })
-  mock.clock(on, { now: 1000 })
-  await start($)
-  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  for (const n of [1, 2]) await ui.press({ key: `todo:${n}` })
-  await ui.press({ key: 'act:1:auto' })
-  expect(await ui.find({ type: 'Text', text: 'settling the prompt…' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: 'answer the questions in the chat…' })).toBeUndefined()
-  await ui.press({ key: 'act:2:exec' })
-  expect(submitted).toHaveLength(2)
+  await ui.press({ key: 'act:1:exec' })
+  const text = submitted[0] ?? ''
+  for (const said of ['"finished grilling"', '"move on"', 'is itself the final confirmation', 'Ask nothing more', 'the option you would have recommended']) expect(text).toContain(said)
+  // It comes with the interview, before anything is planned or launched.
+  expect(text.indexOf('"move on"')).toBeLessThan(text.indexOf('3. Classify the final prompt'))
   expect(await ui.find({ type: 'Text', text: 'answer the questions in the chat…' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: ' prompt being settled in the chat…' })).toBeDefined()
-  expect(todoAt(db, 1)).toMatchObject({ status: 'drafting', isAuto: true })
-  expect(todoAt(db, 2)).toMatchObject({ status: 'drafting', isAuto: false })
   await ui.unmount()
 })
 
@@ -828,7 +796,7 @@ test('in the tree an arrow key walks the ring like Tab, even when the tree is ta
   // Down walks into #1's actions, past the window's height, and the window stays put.
   expect((await arrow(1)).deny).toBeDefined()
   expect(await lit(ui, 'act:1:exec')).toBe(true)
-  for (const key of ['act:1:auto', 'act:1:rename', 'act:1:delete', 'act:1:details', 'todo:2']) {
+  for (const key of ['act:1:rename', 'act:1:delete', 'act:1:details', 'todo:2']) {
     await arrow(1)
     expect(await lit(ui, key)).toBe(true)
   }
@@ -1026,54 +994,25 @@ test('/todo exec finds a todo by number or title fragment, submits once the comm
   expect(submitted).toHaveLength(2)
 })
 
-test('/todo exec auto runs a named todo with the keyword before or after it, or the lowest-numbered pending one, and says when none is', async ($, on) => {
-  const submitted: string[] = []
-  const db = seeded([
-    aTodo(1, 'Done one', { status: 'done', hasRun: true }),
-    aTodo(2, 'Stopped one', { status: 'stopped', hasRun: true, prompt: 'p' }),
-    aTodo(3, 'Count md files'),
-    aTodo(4, 'Fix kitty tab titles'),
-  ])
-  engine(on, submitted, undefined, false, { db })
-  const clock = mock.clock(on, { now: 1000 })
-  await start($)
-  // No target: the lowest-numbered pending todo, skipping a lower stopped one.
-  expect((await todo($, 'exec auto')).text).toBe('Auto-executing #3 Count md files: Claude settles what it leaves open and launches it, no questions asked.')
-  await clock.settle()
-  expect(submitted.at(-1)).toContain('Execute todo #3 "Count md files" in auto mode')
-  expect(todoAt(db, 3).status).toBe('drafting')
-  expect((await todo($, 'exec 4 auto')).text).toContain('Auto-executing #4')
-  await clock.settle()
-  expect(submitted.at(-1)).toContain('Execute todo #4 "Fix kitty tab titles" in auto mode')
-  expect((await todo($, 'exec auto stopped')).text).toContain('Auto-executing #2 Stopped one')
-  await clock.settle()
-  expect(submitted.at(-1)).toContain('#2 "Stopped one" in auto mode')
-  expect(submitted).toHaveLength(3)
-  expect((await todo($, 'exec auto')).text).toBe('No pending todo to run.')
-  expect((await todo($, 'exec auto #3')).text).toBe('#3 is drafting.')
-  expect((await todo($, 'exec auto nothing-like-it')).text).toBe('No todo matches "nothing-like-it".')
-  await clock.settle()
-  expect(submitted).toHaveLength(3)
-})
 
-test('/todo auto is short for /todo exec auto, with or without a target', async ($, on) => {
+test("/todo fire does what 🔥 Fire does, or says why it can't, and no auto mode is left", async ($, on) => {
   const submitted: string[] = []
-  const db = seeded([aTodo(1, 'Done one', { status: 'done', hasRun: true }), aTodo(2, 'Count md files'), aTodo(3, 'Fix kitty tab titles')])
+  const db = seeded([aTodo(1, 'Done one', { status: 'done', hasRun: true }), aTodo(2, 'Count md files')])
   engine(on, submitted, undefined, false, { db })
   const clock = mock.clock(on, { now: 1000 })
   await start($)
-  expect((await todo($, 'auto kitty')).text).toContain('Auto-executing #3 Fix kitty tab titles')
+  expect((await todo($, 'fire')).text).toBe('An agent is picking what to run next; Claude then grills you on each pick in the chat.')
+  // Submitted from a timer, never inside the command's own hook.
+  expect(submitted).toHaveLength(0)
   await clock.settle()
-  expect(submitted.at(-1)).toContain('Execute todo #3 "Fix kitty tab titles" in auto mode')
-  expect((await todo($, 'auto')).text).toContain('Auto-executing #2 Count md files')
+  expect(submitted.at(-1)).toContain('[todo] Fire:')
+  expect((await todo($, 'exec')).text).toBe('Usage: /todo exec <n|title>')
+  expect((await todo($, 'exec auto 2')).text).toBe('No todo matches "auto 2".')
+  await todo($, 'delete 2')
+  expect((await todo($, 'fire')).text).toBe(NONE_PENDING)
   await clock.settle()
-  expect(submitted.at(-1)).toContain('Execute todo #2 "Count md files" in auto mode')
-  expect((await todo($, 'auto')).text).toBe('No pending todo to run.')
-  expect((await todo($, 'auto 1')).text).toBe('#1 is done.')
-  // A bare exec names no todo, rather than the first one every title matches.
-  expect((await todo($, 'exec')).text).toBe('Usage: /todo exec [auto] <n|title>')
-  await clock.settle()
-  expect(submitted).toHaveLength(2)
+  expect(submitted).toHaveLength(1)
+  expect(TODO_VERBS).not.toContain('auto')
 })
 
 test('/todo resume resumes a paused todo as the chip does, and one paused before it ever ran as an exec', async ($, on) => {
@@ -1193,19 +1132,20 @@ async function fireLook(ui: Drawing) {
   return { isDimmed, color: isDimmed ? shown : fill?.['backgroundColor'] }
 }
 
-test('🔥 Fire in the header auto-runs the lowest-numbered pending todo, and is dimmed while none is pending', async ($, on) => {
+test('🔥 Fire has an agent pick what to run, then Claude execs the picks one at a time, and is dimmed while none is pending', async ($, on) => {
   const submitted: string[] = []
   const toasts: string[] = []
   const db = seeded([
     aTodo(1, 'Stopped one', { status: 'stopped', hasRun: true, prompt: 'p' }),
     aTodo(2, 'Count md files'),
-    aTodo(3, 'Fix kitty tab titles'),
-  ])
+    aTodo(3, 'Fix kitty tab titles', { prompt: 'dir and process' }),
+    running(4, 'Busy'),
+  ], [agentNode('a1', 4)])
   engine(on, submitted, undefined, false, { db, toasts })
-  const clock = mock.clock(on, { now: 1000 })
+  mock.clock(on, { now: 1000 })
   await start($)
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  // Live: filled with running's color, like Exec and Auto.
+  // Live: filled with running's color, like Exec.
   expect(await fireLook(ui)).toMatchObject({ isDimmed: false, color: MARK.running.color })
   // The arrow keys reach it: it is the first stop, above the add input.
   const arrow = (by: 1 | -1) =>
@@ -1216,30 +1156,43 @@ test('🔥 Fire in the header auto-runs the lowest-numbered pending todo, and is
   await arrow(1)
   expect(await isLit(ui, 'add')).toBe(true)
 
-  // The same path as `/todo exec auto`: #2, skipping the lower stopped #1.
+  // One prompt: an agent picks from the pending ones, told what is under way.
   await ui.press({ key: 'fire' })
-  await clock.settle()
   expect(submitted).toHaveLength(1)
-  expect(submitted[0]).toContain('Execute todo #2 "Count md files" in auto mode')
-  expect(todoAt(db, 2).status).toBe('drafting')
-  // The last press is made with the ring on it.
-  await arrow(-1)
-  expect(await isLit(ui, 'fire')).toBe(true)
-  await ui.press({ key: 'fire' })
-  await clock.settle()
-  expect(submitted.at(-1)).toContain('Execute todo #3 "Fix kitty tab titles" in auto mode')
+  const text = submitted[0] ?? ''
+  const at = (part: string) => {
+    expect(text).toContain(part)
+    return text.indexOf(part)
+  }
+  const pending = at('Pending todos to choose from:')
+  const busy = at('Already under way, not to be picked:')
+  for (const line of ['- #2 "Count md files"', '- #3 "Fix kitty tab titles": dir and process']) {
+    expect(at(line)).toBeGreaterThan(pending)
+    expect(at(line)).toBeLessThan(busy)
+  }
+  expect(at('- #4 "Busy"')).toBeGreaterThan(busy)
+  expect(text).not.toContain('Stopped one')
+  // Six agents may run, one does.
+  expect(text).toContain('at most 5 in all')
+  expect(text).toContain('can run in parallel with it')
+  // Then each pick through ▶ Exec's own path, the next once the person is done.
+  expect(at('Take the picks one at a time')).toBeLessThan(at('call mcp__todo__exec for the next pick'))
+  for (const said of ['"finished grilling"', '"move on"', "don't wait for it to finish"]) expect(text).toContain(said)
+  // The picker's description must not link it to a todo.
+  expect(text).not.toContain('[todo:')
+  // No todo moves until Claude execs it.
+  expect([todoAt(db, 2).status, todoAt(db, 3).status]).toEqual(['pending', 'pending'])
+  expect(toasts).toContain('🔥 picking what to run next')
 
   // Nothing pending: Fire stays, dimmed, and the ring stays on it.
+  await arrow(-1)
+  for (const n of [2, 3]) await todo($, `delete ${n}`)
   expect(await fireLook(ui)).toMatchObject({ isDimmed: true, color: DISABLED_FILL })
-  expect(await isLit(ui, 'fire')).toBe(true)
-  await clock.settle()
   expect(await isLit(ui, 'fire')).toBe(true)
   // A press re-checks and only says why.
   await ui.press({ key: 'fire' })
-  await clock.settle()
-  expect(toasts).toContain('No pending todo to run.')
-  expect(submitted).toHaveLength(2)
-  expect((await todo($, 'exec auto')).text).toBe('No pending todo to run.')
+  expect(toasts).toContain(NONE_PENDING)
+  expect(submitted).toHaveLength(1)
   // Still a stop for the arrow keys, between the last toggle and add.
   await arrow(-1)
   expect(await isLit(ui, 'view:all')).toBe(true)
@@ -1270,23 +1223,21 @@ test('🔥 Fire is dimmed while the running agents fill the cap, and a press say
   await ui.unmount()
 })
 
-// Each state where 🔥 Fire can't launch: the dimmed look (fireBlock) and a
-// press (fireNext) read the one fireTarget answer, so the chip is dimmed
-// exactly when a press would only toast why, and launches what it names.
+// Each state where 🔥 Fire can't launch: the dimmed look and a press
+// read the one fireBlock answer, so the chip is dimmed exactly when a press
+// would only toast why.
 test('🔥 Fire is dimmed whenever nothing is fireable, and its look and press read one answer', async ($, on) => {
   const busy = [1, 2].map(i => agentNode(`a${i}`, 1))
   const stopped = aTodo(4, 'Stopped', { status: 'stopped', hasRun: true })
-  const cases: [string, Todo[], AgentNode[], string | number][] = [
+  const cases: [string, Todo[], AgentNode[], string | null][] = [
     ['no todos', [], [], NONE_PENDING],
     ['all running or done', [running(1, 'Busy'), aTodo(2, 'Finished', { status: 'done', hasRun: true })], busy.slice(0, 1), NONE_PENDING],
     ['stopped and failed, which only Exec restarts', [stopped, aTodo(5, 'Broke', { status: 'failed', hasRun: true })], [], NONE_PENDING],
     ['the cap reached', [aTodo(6, 'Waiting')], busy, 'The agent cap is reached (2 of 2 running).'],
-    ['a pending one under the cap', [stopped, aTodo(8, 'Later'), aTodo(7, 'Waiting')], busy.slice(0, 1), 7],
+    ['a pending one under the cap', [stopped, aTodo(8, 'Later'), aTodo(7, 'Waiting')], busy.slice(0, 1), null],
   ]
   for (const [name, list, nodes, want] of cases) {
-    const to = fireTarget(list, nodes, 2)
-    expect(`${name}: ${typeof to === 'string' ? to : to.n}`).toBe(`${name}: ${want}`)
-    expect(`${name}: ${fireBlock(list, nodes, 2)}`).toBe(`${name}: ${typeof want === 'string' ? want : null}`)
+    expect(`${name}: ${fireBlock(list, nodes, 2)}`).toBe(`${name}: ${want}`)
   }
 
   // In the pane: zero todos dims it and a press only says why; one pending
@@ -1864,13 +1815,13 @@ const BY_STATE: StateRow[] = [
   {
     state: 'pending, never ran',
     todo: n => aTodo(n, 'Waiting'),
-    chips: { exec: 'drafting', auto: 'drafting', rename: 'pending', delete: { confirm: ['deleteyes', 'cancel'] }, details: 'browser' },
+    chips: { exec: 'drafting', rename: 'pending', delete: { confirm: ['deleteyes', 'cancel'] }, details: 'browser' },
   },
   { state: 'pending, confirming Delete', todo: n => aTodo(n, 'Waiting'), before: ['delete'], chips: { deleteyes: 'removed', cancel: 'pending' } },
   {
     state: 'pending, has run',
     todo: n => aTodo(n, 'Again', { hasRun: true }),
-    chips: { exec: 'drafting', auto: 'drafting', rename: 'pending', delete: { confirm: ['deleteyes', 'cancel'] }, details: 'browser' },
+    chips: { exec: 'drafting', rename: 'pending', delete: { confirm: ['deleteyes', 'cancel'] }, details: 'browser' },
   },
   {
     state: 'pending, has run, confirming Delete',
@@ -2409,15 +2360,15 @@ test('mcp__todo__update reports a change and mcp__todo__list reads the backlog',
 
 test('every run picks the cheapest model likely to succeed, after the prompt is settled', async ($, on) => {
   const submitted: string[] = []
-  const db = seeded([aTodo(1, 'Asked'), aTodo(2, 'Unasked'), aTodo(3, 'Again', { status: 'failed', hasRun: true, prompt: 'p' })])
+  const db = seeded([aTodo(1, 'Asked'), aTodo(3, 'Again', { status: 'failed', hasRun: true, prompt: 'p' })])
   engine(on, submitted, undefined, true, { db })
   await start($)
   const ui = await mountAll($)
-  for (const [n, act] of [[1, 'exec'], [2, 'auto'], [3, 'restart']] as const) {
+  for (const [n, act] of [[1, 'exec'], [3, 'restart']] as const) {
     await ui.press({ key: `todo:${n}` })
     await ui.press({ key: `act:${n}:${act}` })
   }
-  expect(submitted).toHaveLength(3)
+  expect(submitted).toHaveLength(2)
   for (const text of submitted) {
     const pick = text.indexOf('pick the model for each agent')
     expect(pick).toBeGreaterThan(text.indexOf('3. Classify the final prompt'))
@@ -2432,7 +2383,7 @@ test('every run picks the cheapest model likely to succeed, after the prompt is 
     expect(text).toContain('every agent() gets model:')
     expect(text).not.toContain('Its last run was on')
   }
-  // The interview (or auto's own settling) comes first.
+  // The interview comes first.
   expect(submitted[0]?.indexOf('grill-me')).toBeLessThan(submitted[0]?.indexOf('pick the model') ?? 0)
   await ui.unmount()
 })
@@ -2528,7 +2479,7 @@ test('mcp__todo__delete removes a todo at rest, run or not, and refuses one in f
   expect(await $.tool.call({ tool: 'mcp__todo__delete', n: 9 } as never)).toMatchObject({ result: 'No todo #9.', isError: true })
 })
 
-test('mcp__todo__exec queues an exec from a timer, grilling unless auto is asked for, and refuses what /todo exec refuses', async ($, on) => {
+test('mcp__todo__exec queues an exec from a timer, and refuses what /todo exec refuses', async ($, on) => {
   const submitted: string[] = []
   const db = seeded([aTodo(1, 'Count md files'), aTodo(2, 'Finished', { status: 'done', hasRun: true, doneAt: 1000 }), aTodo(3, 'Fix kitty tab titles')])
   engine(on, submitted, undefined, false, { db })
@@ -2541,11 +2492,11 @@ test('mcp__todo__exec queues an exec from a timer, grilling unless auto is asked
   expect(submitted).toHaveLength(0)
   await clock.settle()
   expect(submitted.at(-1)).toContain('{skill: "grill-me", args: "Count md files"}')
-  expect(todoAt(db, 1)).toMatchObject({ status: 'drafting', isAuto: false })
-  expect(String((await $.tool.call({ tool: 'mcp__todo__exec', n: 3, auto: true } as never)).result)).toContain('Auto-executing #3')
+  expect(todoAt(db, 1)).toMatchObject({ status: 'drafting' })
+  expect(String((await $.tool.call({ tool: 'mcp__todo__exec', n: 3 } as never)).result)).toContain('Executing #3')
   await clock.settle()
-  expect(submitted.at(-1)).toContain('Execute todo #3 "Fix kitty tab titles" in auto mode')
-  expect(todoAt(db, 3)).toMatchObject({ status: 'drafting', isAuto: true })
+  expect(submitted.at(-1)).toContain('{skill: "grill-me", args: "Fix kitty tab titles"}')
+  expect(todoAt(db, 3)).toMatchObject({ status: 'drafting' })
   expect(submitted).toHaveLength(2)
   // Refused as /todo exec refuses: done, already in flight, unknown.
   expect(await $.tool.call({ tool: 'mcp__todo__exec', n: 2 } as never)).toMatchObject({ result: (await todo($, 'exec 2')).text, isError: true })
@@ -3208,7 +3159,7 @@ test('the dividers never join the focus order: the ring walks the todos as it wo
     $.ui.scroll({ component: 'Pane', requestId: 'todo', offset: Math.max(0, by), by, bodyRows: 4, contentRows: 40, origin: { kind: 'person' } })
   await ui.press({ key: 'todo:2' })
   await $.ui.focus({ component: 'Pane', requestId: 'todo', plugin: 'todo', element: 'add', origin: { kind: 'person' } })
-  const walk = ['todo:1', 'todo:2', 'act:2:exec', 'act:2:auto', 'act:2:rename', 'act:2:delete', 'act:2:details', 'todo:3']
+  const walk = ['todo:1', 'todo:2', 'act:2:exec', 'act:2:rename', 'act:2:delete', 'act:2:details', 'todo:3']
   for (const key of walk) {
     await arrow(1)
     expect(`${key}: ${String(await isLit(ui, key))}`).toBe(`${key}: true`)
@@ -3868,7 +3819,7 @@ test('a pending todo with no prompt shows only its chips, and the lit one says w
   await focus('todo:1')
   expect(await rows()).toHaveLength(1)
   expect(await hint()).not.toContain(': ')
-  for (const [k, says] of [['exec', 'Exec: grill'], ['auto', 'Auto: run it'], ['details', 'Details: ']] as const) {
+  for (const [k, says] of [['exec', 'Exec: grill'], ['rename', 'Rename: give'], ['details', 'Details: ']] as const) {
     await focus(`act:1:${k}`)
     expect(await rows()).toHaveLength(1)
     expect(await hint()).toContain(says)
@@ -4697,6 +4648,35 @@ test('an exec the host refuses after a Stop is held, and goes in after the perso
   expect(submitted.filter(x => x.startsWith('[todo] Execute todo #1'))).toHaveLength(1)
 })
 
+test("a Fire the host refuses after a Stop is held, and goes in after the person's next message", async ($, on) => {
+  const submitted: string[] = []
+  const toasts: string[] = []
+  const where: Parameters<typeof engine>[4] = { db: seeded([aTodo(1, 'Count')]), toasts, drop: 'the session was stopped and nobody has sent input since' }
+  engine(on, submitted, undefined, false, where)
+  const clock = mock.clock(on, { now: 1000 })
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'fire' })
+  await ui.press({ key: 'fire' })
+  expect(submitted).toEqual([])
+  expect(toasts).toContain('🔥 queued: it starts after your next message')
+  delete where.drop
+  // Asked afresh: a todo added meanwhile is among the choices.
+  await todo($, 'add Later')
+  for (const text of ['carry on', 'and again']) {
+    await $.prompt.submit({ text, origin: { kind: 'composer' } } as never)
+    await clock.advance(1)
+  }
+  const fired = submitted.filter(x => x.startsWith('[todo] Fire:'))
+  expect(fired).toHaveLength(1)
+  expect(fired[0]).toContain('- #2 "Later"')
+  // Refused for any other reason, it says so and holds nothing.
+  where.drop = 'a hook refused it'
+  await ui.press({ key: 'fire' })
+  expect(toasts).toContain("🔥 didn't start: a hook refused it")
+  await ui.unmount()
+})
+
 test('Reset drops a held prompt, and a prompt from a plugin or a notification doesn\'t lift the hold', async ($, on) => {
   const submitted: string[] = []
   const db = seeded([aTodo(1, 'Count'), aTodo(2, 'Other')])
@@ -4746,7 +4726,7 @@ test('a held prompt the host refuses for another reason puts the todo back as it
 // ---------- a /todo verb for every chip ----------
 
 // Every chip a todo's row can draw, each a /todo verb of the same name.
-const CHIP_VERBS: Chip[] = ['exec', 'auto', 'rename', 'delete', 'reset', 'pause', 'stop', 'resume', 'land', 'restart', 'leave', 'takeover', 'details']
+const CHIP_VERBS: Chip[] = ['exec', 'rename', 'delete', 'reset', 'pause', 'stop', 'resume', 'land', 'restart', 'leave', 'takeover', 'details']
 // What the yes of a chip's confirmation leads to: its command acts at once.
 const CONFIRMED: Record<string, Lead> = { deleteyes: 'removed', stopyes: 'stopped', takeyes: 'stopped' }
 
@@ -4773,8 +4753,8 @@ test('every chip has a /todo verb that does what the chip does wherever it is dr
     const at = `${r.state} → /todo ${verb}`
     const chip = r.chips[verb]
     if (chip === undefined) {
-      // exec and auto also start a stopped or failed todo (their own rules).
-      if (verb === 'exec' || verb === 'auto') continue
+      // exec also starts a stopped or failed todo (its own rule).
+      if (verb === 'exec') continue
       expect(`${at}: ${new RegExp(`^#${n}(?!\\d)`).test(said)}`).toBe(`${at}: true`)
       expect(`${at}: ${todoAt(db, n).status}, ${submitted.length - asked} submitted`).toBe(`${at}: ${was}, 0 submitted`)
       continue
@@ -4800,7 +4780,7 @@ test('a chip verb refused names the todo, its status and the commands that do ap
   mock.clock(on, { now: 1000 })
   await start($)
   const said = async (args: string) => (await todo($, args)).text
-  expect(await said('pause 1')).toBe('#1 is pending, so /todo pause doesn\'t apply; it takes /todo exec 1 · /todo auto 1 · /todo rename 1 · /todo delete 1 · /todo details 1.')
+  expect(await said('pause 1')).toBe('#1 is pending, so /todo pause doesn\'t apply; it takes /todo exec 1 · /todo rename 1 · /todo delete 1 · /todo details 1.')
   expect(await said('reset 3')).toBe('#3 is running, so /todo reset doesn\'t apply; it takes /todo pause 3 · /todo stop 3 · /todo details 3.')
   expect(await said('stop 6')).toBe('#6 is drafting, so /todo stop doesn\'t apply; it takes /todo reset 6.')
   // Delete is refused only in flight, naming the verb that takes it out first.
@@ -4830,7 +4810,7 @@ test('a chip verb is a verb, never a title: /todo <verb> runs it rather than add
   for (const verb of CHIP_VERBS) expect(`${verb}: ${String(TODO_VERBS.includes(verb))}`).toBe(`${verb}: true`)
   expect((await todo($, 'pause 1')).text).toBe('⏸ #1 paused')
   expect((await todo($, 'stop runs')).text).toBe('■ #1 stopped')
-  for (const verb of CHIP_VERBS.filter(v => v !== 'exec' && v !== 'auto')) await todo($, `${verb} 99`)
+  for (const verb of CHIP_VERBS.filter(v => v !== 'exec')) await todo($, `${verb} 99`)
   expect(titles(db, '/proj')).toEqual(['1 Runs'])
 })
 

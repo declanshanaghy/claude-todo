@@ -30,7 +30,7 @@ export const MARK: Record<TodoStatus, Mark> = {
   drafting: { symbol: '✎', color: '#55a3f1', focus: '#aad1f8' }, // 210°
   planning: { symbol: '◇', color: '#55f1a3', focus: '#aaf8d1' }, // 150°
   // A row spins instead while it runs (SPIN), in this color. Green, as Exec,
-  // Auto, Fire and Resume start a run and their chips share it. 120°.
+  // Fire and Resume start a run and their chips share it. 120°.
   running: { symbol: '▶', color: '#55f155', focus: '#aaf8aa' },
   paused: { symbol: '⏸', color: '#f1f155', focus: '#f8f8aa' }, // 60°
   stopped: { symbol: '■', color: STOP_RED, focus: '#ff8080' }, // 0°
@@ -175,13 +175,12 @@ export const viewToggle = (
 // and, with what the chip does, the todo's hint line while the focus ring is
 // on it. The README's Buttons bullet lists the same table. No two actions
 // share a symbol. The safe "no" choices (Keep, Cancel, Back) all step back
-// with ↩. A confirmation asks in the words of its chip's `does`. 🔥 ⚡ are
+// with ↩. A confirmation asks in the words of its chip's `does`. 🔥 is
 // two cells wide, which needs no sums here: a chip is its own flex item,
 // measured by the engine.
 export const CHIP: Readonly<Record<string, { symbol: string; does: string }>> = {
   Exec: { symbol: '▶', does: 'grill you on what it needs, then run it' },
-  Auto: { symbol: '⚡', does: "run it on Claude's own defaults, asking nothing" },
-  Fire: { symbol: '🔥', does: 'auto-run the lowest-numbered pending todo' },
+  Fire: { symbol: '🔥', does: 'have an agent pick what to run next, then grill you on each' },
   Rename: { symbol: '✎', does: 'give the todo a new title' },
   Restart: { symbol: '↻', does: 'run it again with the same prompt' },
   Resume: { symbol: '⏵', does: 'pick its run up where it left off' },

@@ -21,7 +21,6 @@ export const canResume = (t: Todo) =>
 // A todo row's action chips, each a /todo verb of the same name.
 export type Chip =
   | 'exec'
-  | 'auto'
   | 'rename'
   | 'delete'
   | 'reset'
@@ -46,7 +45,7 @@ export function offers(t: Todo, me: string, justStopped: readonly number[]): Chi
   if (isOwnedElsewhere(t, me)) return ['takeover', 'details']
   switch (t.status) {
     case 'pending':
-      return ['exec', 'auto', 'rename', 'delete', 'details']
+      return ['exec', 'rename', 'delete', 'details']
     case 'drafting':
     case 'planning':
       return ['reset']

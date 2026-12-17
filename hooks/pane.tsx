@@ -29,7 +29,7 @@ import {
   deleteTodo,
   execTodo,
   fireBlock,
-  fireNext,
+  fireTodos,
   haltTodo,
   landTodo,
   leaveTodo,
@@ -358,9 +358,8 @@ export function drawPane($: $, e: RenderInput<'Pane'>, { queued, me, fault, ring
     // verbs check too, so a chip and its command can't disagree. Each chip's
     // fill is the color of the status it leads to.
     const make: Record<Chip, () => JSX.Element> = {
-      // Exec and Auto start a run (through drafting), so both wear running's fill.
+      // Exec starts a run (through drafting), so it wears running's fill.
       exec: () => btn('exec', 'Exec', () => execTodo($, t), 'running'),
-      auto: () => btn('auto', 'Auto', () => execTodo($, t, true), 'running'),
       rename: () => btn('rename', 'Rename', () => patchUi($, x => ({ ...x, renaming: t.n })), 'edit'),
       delete: () => btn('delete', 'Delete', () => askConfirm($, t.n, 'delete'), 'danger'),
       reset: () => btn('reset', 'Reset', () => resetTodo($, t)),
@@ -387,9 +386,7 @@ export function drawPane($: $, e: RenderInput<'Pane'>, { queued, me, fault, ring
             ? 'planning in the chat…'
             : t.hasRun
               ? 'continuing in the chat…'
-              : t.isAuto
-                ? 'settling the prompt…'
-                : 'answer the questions in the chat…'
+              : 'answer the questions in the chat…'
         : ''
     if (c === 'delete') {
       return {
@@ -728,14 +725,14 @@ export function drawPane($: $, e: RenderInput<'Pane'>, { queued, me, fault, ring
             </Button>,
           )}
         </Box>
-        {/* 🔥 Fire is `/todo exec auto` with no target: the next pending todo,
-            in auto mode. It launches into running, so it wears running's
-            color. A persistent header control, it is never hidden: while
+        {/* 🔥 Fire is `/todo fire`: an agent picks what to run next and Claude
+            grills the person on each pick. It leads to running, so it wears
+            running's color. A persistent header control, it is never hidden: while
             nothing is pending or the cap is full it is dimmed (disabled),
             still a focus stop, and a press only says why. */}
         {/* Its hover label opens on the row below, the header having none
             above, anchored at Fire's right edge, flush with the pane's. */}
-        {fault ? '' : <Box flexShrink={0}>{chip('fire', 'Fire', () => fireNext($), 'running', fireBlock(list, nodes, cap) !== null, { top: 1, right: 0 })}</Box>}
+        {fault ? '' : <Box flexShrink={0}>{chip('fire', 'Fire', () => fireTodos($), 'running', fireBlock(list, nodes, cap) !== null, { top: 1, right: 0 })}</Box>}
         {/* The toggles' hover labels, here rather than beside each toggle:
             the box holding the toggles clips what leaves its one row. Each
             joins its toggle's hover group (`scope`), so the pointer on the

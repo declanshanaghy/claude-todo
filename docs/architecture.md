@@ -72,7 +72,7 @@ A failed run (most often a write the host aborts as the turn it served ends) is 
 
 ## A todo's life
 
-A todo is always in one of nine states. `MARK` in `hooks/marks.tsx` gives each one its symbol and color, and every button is filled with the color of the state it leads to, so a button's color tells you where it takes the todo. ▶ Exec, ⚡ Auto, 🔥 Fire, ⏵ Resume and ⇡ Land launch a run, so they wear running's green although the todo passes through drafting on the way; ↻ Restart wears drafting's blue, as it goes back to the chat. ☰ Details, a todo's or a subtask's, changes no status either, so it wears a cyan of its own (the `details` tone) and stands apart from the statuses. ✎ Rename wears its own lime `edit` tone, ✕ Delete the red `danger` tone (350°, softer than stopped's pure red), and the other buttons that change no status (✓ Leave, ↩ Keep/Cancel/Back) and ↺ Reset, which only hands the todo back, share the magenta `stay` tone. The colors are raw hex, not theme keys, so they don't follow `/theme`: the theme's keys cluster and have no lighter twin of each. Every status and tone instead takes its own hue, a multiple of 30° round the wheel (stopped a pure red at 0°, done's purple 150° from running's green, blocked's rose at 330°), but Delete's red, which sits at 350° so it reads as red, not rose, and pending's grey, and each carries a `focus` twin of the same hue, halfway to white. The engine inverts a Button under the focus ring or the pointer, which would swap a chip's fill with its dark text and turn it black, so `statusChip` draws the chip the ring is on, and every chip's `hover` (scoped by its own keyed `tip:` Box, so it lights that chip alone), already inverted in the focused twin: the engine's inversion then changes nothing, and the chip brightens instead. None is grey: grey and dim mean disabled (`GREYS` in `hooks/marks.tsx`), and a test walks every chip in every state to keep it so. A todo's button is drawn only while it can act, so only the header's 🔥 Fire is ever dimmed. When the button the focus ring is on disappears, the ring moves to its todo's header (from Fire, to the header's last toggle).
+A todo is always in one of nine states. `MARK` in `hooks/marks.tsx` gives each one its symbol and color, and every button is filled with the color of the state it leads to, so a button's color tells you where it takes the todo. ▶ Exec, 🔥 Fire, ⏵ Resume and ⇡ Land launch a run, so they wear running's green although the todo passes through drafting on the way; ↻ Restart wears drafting's blue, as it goes back to the chat. ☰ Details, a todo's or a subtask's, changes no status either, so it wears a cyan of its own (the `details` tone) and stands apart from the statuses. ✎ Rename wears its own lime `edit` tone, ✕ Delete the red `danger` tone (350°, softer than stopped's pure red), and the other buttons that change no status (✓ Leave, ↩ Keep/Cancel/Back) and ↺ Reset, which only hands the todo back, share the magenta `stay` tone. The colors are raw hex, not theme keys, so they don't follow `/theme`: the theme's keys cluster and have no lighter twin of each. Every status and tone instead takes its own hue, a multiple of 30° round the wheel (stopped a pure red at 0°, done's purple 150° from running's green, blocked's rose at 330°), but Delete's red, which sits at 350° so it reads as red, not rose, and pending's grey, and each carries a `focus` twin of the same hue, halfway to white. The engine inverts a Button under the focus ring or the pointer, which would swap a chip's fill with its dark text and turn it black, so `statusChip` draws the chip the ring is on, and every chip's `hover` (scoped by its own keyed `tip:` Box, so it lights that chip alone), already inverted in the focused twin: the engine's inversion then changes nothing, and the chip brightens instead. None is grey: grey and dim mean disabled (`GREYS` in `hooks/marks.tsx`), and a test walks every chip in every state to keep it so. A todo's button is drawn only while it can act, so only the header's 🔥 Fire is ever dimmed. When the button the focus ring is on disappears, the ring moves to its todo's header (from Fire, to the header's last toggle).
 
 ```mermaid
 %%{init: {"themeVariables": {"fontSize": "20px"}, "state": {"nodeSpacing": 60, "rankSpacing": 70}}}%%
@@ -80,7 +80,7 @@ stateDiagram-v2
   direction TB
   [*] --> pending: ＋ add
 
-  pending --> drafting: ▶ Exec · ⚡ Auto · 🔥 Fire
+  pending --> drafting: ▶ Exec
   drafting --> planning: multi-step
   drafting --> running: simple → one Agent
   planning --> running: plan approved → Workflow
@@ -115,14 +115,14 @@ stateDiagram-v2
   done --> [*]: ✕ Delete (branch kept) · expires
 ```
 
-Edges are labeled with the button that takes them; ■ Stop and ✕ Delete ask first. A dismissed interview question acts like ↺ Reset, an agent stopped outside the pane acts like ■ Stop, and `/todo exec` (with or without `auto`) is ▶ Exec or ⚡ Auto typed, which also starts a stopped or failed todo again (`/todo auto` is short for `/todo exec auto`). `/todo resume` is ⏵ Resume typed, for the same todos; a todo paused before it ever ran starts as ▶ Exec would. Every other chip has a verb of its own name too (`/todo pause 3`, `/todo rename 3 <new title>`; see [Buttons by state](#buttons-by-state)). `/todo land` is ⇡ Land typed. A dropped prompt (`drafting → paused/failed/blocked/pending/stopped`) puts the todo back where it was. A lone Agent's end leaves its todo running: only Claude knows whether the work landed, and reports done, blocked or failed. Blocked is finished work, not failed work: its checks passed on its branch and only the landing was held up by something outside the todo (files it needs await your review or aren't committed, the base branch has an unpushed commit, a push refused for auth). So it offers no ⏵ Resume, which would launch an agent to redo finished work, nor ▶ Exec or ↻ Restart; ⇡ Land retries only the landing, and ▶ Exec and `/todo resume` refuse it, pointing to `/todo land`. When ⇡ Land finds the blocker still standing, the todo goes back to blocked; if it clears later in that session, Claude launches the `[todo:N] land` agent itself, without a second ⇡ Land, and that launch alone takes a blocked todo straight to running (no other Agent or Workflow launch moves or links a blocked todo). A todo recorded failed before blocked existed stays failed (nothing rewrites it), but its ⏵ Resume first checks whether the work was already finished and, if so, records it blocked instead of relaunching anything; asked to, Claude can also move it to blocked with `mcp__todo__update`.
+Edges are labeled with the button that takes them; ■ Stop and ✕ Delete ask first. A dismissed interview question acts like ↺ Reset, an agent stopped outside the pane acts like ■ Stop, and `/todo exec` is ▶ Exec typed, which also starts a stopped or failed todo again. 🔥 Fire moves no todo itself: each todo it picks takes ▶ Exec's edge when its turn comes. `/todo resume` is ⏵ Resume typed, for the same todos; a todo paused before it ever ran starts as ▶ Exec would. Every other chip has a verb of its own name too (`/todo pause 3`, `/todo rename 3 <new title>`; see [Buttons by state](#buttons-by-state)). `/todo land` is ⇡ Land typed. A dropped prompt (`drafting → paused/failed/blocked/pending/stopped`) puts the todo back where it was. A lone Agent's end leaves its todo running: only Claude knows whether the work landed, and reports done, blocked or failed. Blocked is finished work, not failed work: its checks passed on its branch and only the landing was held up by something outside the todo (files it needs await your review or aren't committed, the base branch has an unpushed commit, a push refused for auth). So it offers no ⏵ Resume, which would launch an agent to redo finished work, nor ▶ Exec or ↻ Restart; ⇡ Land retries only the landing, and ▶ Exec and `/todo resume` refuse it, pointing to `/todo land`. When ⇡ Land finds the blocker still standing, the todo goes back to blocked; if it clears later in that session, Claude launches the `[todo:N] land` agent itself, without a second ⇡ Land, and that launch alone takes a blocked todo straight to running (no other Agent or Workflow launch moves or links a blocked todo). A todo recorded failed before blocked existed stays failed (nothing rewrites it), but its ⏵ Resume first checks whether the work was already finished and, if so, records it blocked instead of relaunching anything; asked to, Claude can also move it to blocked with `mcp__todo__update`.
 
 `hooks/transitions.json` is the one table of the moves a todo may make. Every status write goes through one guard (`editTodos` in `hooks/register.tsx`), which reads the table's mirror in `hooks/transitions.ts` (a hooks module can't import JSON; `node scripts/transitions.mjs` checks the two are identical and `--write` regenerates the mirror). A move the table doesn't allow keeps the old status, says so once, and lets the rest of the write stand; `mcp__todo__update` answers such a move with an error naming the moves that are allowed, and writes nothing. A test drives every move and checks the code makes exactly the table's moves. `node scripts/state-check.mjs` model-checks this diagram against the table with TLA+'s TLC; [state-validation.md](state-validation.md) has why that tool, how to run it, and what it found.
 
 | State | Mark | Meaning | Who moves it on |
 |---|---|---|---|
 | pending | ● | Ready to run: never run (or run, then reset before it started again) | You |
-| drafting | ✎ | Claude is grilling you on what the todo needs, settling it alone (⚡ Auto), or resuming | Claude, via `mcp__todo__update` |
+| drafting | ✎ | Claude is grilling you on what the todo needs, or resuming | Claude, via `mcp__todo__update` |
 | planning | ◇ | Multi-step: plan-mode questions and the execution tree | Claude |
 | running | ▶ (spins) | An Agent or Workflow is working | Claude's report once it ends (done, blocked, failed or stopped); an abort or refusal at once |
 | paused | ⏸ | Halted with its run kept, so Resume picks up where it was | You |
@@ -139,8 +139,8 @@ Each button is filled with the color of the state it leads to (the launchers in 
 
 | State | Buttons | Leads to |
 |---|---|---|
-| pending | ▶ Exec · ⚡ Auto · ✎ Rename · ✕ Delete · ☰ Details; with no prompt, level 1 is this row alone | drafting · drafting · pending, renamed · confirm → removed · call browser |
-| drafting / planning | ↺ Reset (and a hint: "answer the questions in the chat…" after ▶ Exec, "settling the prompt…" after ⚡ Auto or 🔥 Fire, "continuing in the chat…" once it has run, "planning in the chat…"); level 1 shows the prompt, or "prompt being settled in the chat…" until Claude stores it | pending if it never ran, else stopped |
+| pending | ▶ Exec · ✎ Rename · ✕ Delete · ☰ Details; with no prompt, level 1 is this row alone | drafting · pending, renamed · confirm → removed · call browser |
+| drafting / planning | ↺ Reset (and a hint: "answer the questions in the chat…" after ▶ Exec, "continuing in the chat…" once it has run, "planning in the chat…"); level 1 shows the prompt, or "prompt being settled in the chat…" until Claude stores it | pending if it never ran, else stopped |
 | running | ⏸ Pause · ■ Stop · ☰ Details | paused · confirm → stopped · call browser |
 | paused | ⏵ Resume · ■ Stop · ☰ Details | drafting · confirm → stopped · call browser |
 | stopped / failed | ⏵ Resume (if there's an agent or worktree to pick up) · ▶ Exec · ↻ Restart · ✓ Leave (right after a Stop) · ✕ Delete · ☰ Details, all on one row (six chips at most) | drafting · drafting · drafting · collapses it · confirm → removed · call browser |
@@ -148,7 +148,7 @@ Each button is filled with the color of the state it leads to (the launchers in 
 | done | ✕ Delete · ☰ Details | confirm → removed · call browser |
 | in flight in another session | ⇄ Takeover · ☰ Details | confirm → stopped here · call browser |
 
-Every chip is also a `/todo` verb of its own name taking `<n|title>` (`/todo rename <n> <new title>` takes the number, then the title): `exec`, `auto`, `rename`, `delete`, `reset`, `pause`, `stop`, `resume`, `land`, `restart`, `leave`, `takeover`, `details`. The row and the verb read the same `offers()` (`hooks/moves.ts`) and call the same action function, so a verb works exactly where its chip is drawn; anywhere else it answers in one line with the todo's status and the verbs that do apply, and changes nothing. `auto` keeps its wider reach (a stopped or failed todo too). A verb whose chip asks first (Stop, Delete, Takeover) acts at once, since typing it is already the explicit request, and answers any confirmation the pane had open for that todo. A verb that submits a prompt (land, restart, as exec and resume) does so from a timer once the command answered; `details` opens the dialog with the pane holding the keys, and Esc goes back.
+Every chip is also a `/todo` verb of its own name taking `<n|title>` (`/todo rename <n> <new title>` takes the number, then the title): `exec`, `rename`, `delete`, `reset`, `pause`, `stop`, `resume`, `land`, `restart`, `leave`, `takeover`, `details`. The row and the verb read the same `offers()` (`hooks/moves.ts`) and call the same action function, so a verb works exactly where its chip is drawn; anywhere else it answers in one line with the todo's status and the verbs that do apply, and changes nothing. `exec` keeps its wider reach (a stopped or failed todo too). A verb whose chip asks first (Stop, Delete, Takeover) acts at once, since typing it is already the explicit request, and answers any confirmation the pane had open for that todo. A verb that submits a prompt (land, restart, as exec and resume) does so from a timer once the command answered; `details` opens the dialog with the pane holding the keys, and Esc goes back.
 
 The confirmations:
 
@@ -165,7 +165,7 @@ Pane-wide controls:
 | Control | Where | Does |
 |---|---|---|
 | ＋ add todo… | top of the list | adds a pending todo |
-| 🔥 Fire | header | `/todo exec auto` on the lowest-numbered pending todo; dimmed (disabled, never hidden) while none is pending or the agent cap is full, still a focus stop whose press only toasts why, and filled again once one is runnable |
+| 🔥 Fire | header | `/todo fire`: an agent picks what to run next, then Claude execs each pick in turn; dimmed (disabled, never hidden) while none is pending or the agent cap is full, still a focus stop whose press only toasts why, and filled again once one is runnable |
 | ☰ Details (subtask) | at the right end of each subtask's row, open or closed | opens the call browser; Esc returns to the subtask |
 | status toggles `▶ ● ✗ ⏸ ■ ⊘ ✓` · all/none/default | header, before 🔥 Fire | each shows or hides its state's todos (drafting and planning go with ▶ running), drawn as its mark and count, dimmed and struck through while hidden. The default view is every unfinished todo: running, pending, failed, paused, stopped and blocked, so a paused or stopped todo, which ⏵ Resume can pick up, and a blocked one, which ⇡ Land can land, never vanish; only done is hidden. A view stored before blocked had a toggle shows blocked wherever it showed failed, a status a stored view names that is no more is left out, and one stored as exactly the old default (running, pending, failed) reads as the new default, while a view set by hand stays as set; done sorts last when shown. The last toggle cycles default → all → none → default and reads what its next press makes: `all` lights every one, then reads `none`; `none` turns every one off, so the tree shows no todo, then reads `default`, which restores the default. From none, lighting one status shows just that status. A footer counts what the view hides. The todo the ring is on, and one just stopped, stay in the list whatever the view, except none, which hides them too and moves a ring left on one to the toggle. The view is kept with the pane's layout; the counts and the status line always count the whole list |
 
@@ -184,15 +184,11 @@ sequenceDiagram
   U->>P: ▶ Exec
   P->>H: execTodo: status drafting
   H->>M: protocol prompt, carrying the todo's text as typed
-  alt ▶ Exec
-    loop until nothing is open
-      M->>U: grill-me skill: the decisions that are yours
-      U-->>M: answers
-    end
-    U-->>M: final confirmation
-  else ⚡ Auto · 🔥 Fire
-    M->>M: take its own recommendation for each decision
+  loop until nothing is open, or you say "move on"
+    M->>U: grill-me skill: the decisions that are yours
+    U-->>M: answers
   end
+  U-->>M: final confirmation
   M->>M: classify the work, pick the cheapest model likely to succeed
   M->>H: mcp__todo__update (prompt, mode, model, running)
   M->>W: Agent "[todo:N] …" or Workflow "todo-N-…"
@@ -208,6 +204,27 @@ sequenceDiagram
 ```
 
 The prompt stored on the todo is written from the decisions you confirmed. `grill-me` is the person's own skill, so the protocol says how to interview without it. In a multi-step run, plan mode takes those decisions as given and asks only what splitting the work newly opens. ↻ Restart reuses the stored prompt and skips the interview; ▶ Exec on a todo that ran holds a new one, with that prompt as background, and keeps the old run's record.
+
+🔥 Fire comes before that diagram: it submits one prompt, tied to no todo, and what follows is the same exec once per pick.
+
+```mermaid
+sequenceDiagram
+  actor U as You
+  participant H as Hooks module
+  participant M as Claude
+  participant A as Picker agent (read-only)
+  U->>H: 🔥 Fire
+  H->>M: fire protocol: pending todos, what is under way, free agent slots
+  M->>A: which is best now, and what can run beside it?
+  A-->>M: the picks, best first, with reasons
+  loop each pick, in order
+    M->>H: mcp__todo__exec (its turn ends, the exec starts)
+    H->>M: exec protocol: grill, then launch in the background
+    U-->>M: "finished grilling" or "move on"
+  end
+```
+
+The picks run side by side but are grilled one at a time, so an answer never lands on the wrong todo. The queue of picks lives in the chat, not in the mod: a todo not yet reached is still pending, so a session that ends halfway leaves nothing stuck.
 
 The model is picked after the prompt is settled and the work classified, because only then is it known how hard each part is. The protocol describes what each model suits and says to take the cheapest with a high chance of getting it right first time, going up when two are close: a failed run costs more than one step up. A Workflow picks per agent. The choice and its reason are kept on the todo, and what an Agent was really launched on wins over what Claude reported, so a rerun after a failure or a stop starts from that evidence and a resume's fresh agent keeps the model.
 
