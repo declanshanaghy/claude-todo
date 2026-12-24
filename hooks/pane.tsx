@@ -128,15 +128,16 @@ const cellsOf = (g: string) => (WIDE.test(g) ? 2 : 1)
 const cells = (s: string) => graphemes(s).reduce((n, g) => n + cellsOf(g), 0)
 
 // A todo's header line, sized to `width` so it never wraps: `▸ #3 Fix kitty
-// tab titles ──── ▶ 2/5`. The title is cut with … where it doesn't fit, the
-// rule fills the gap and is always at least two cells, and the status mark at
-// the right is never cut. Every sum is in terminal cells, so a wide symbol or
-// title character still fits. The pane draws the toggle and rule dim, the
-// number, title and mark in the todo's status color.
-export function headParts(n: number, title: string, right: string, width: number) {
+// tab titles 40% ──── ▶ 2/5`. The title is cut with … where it doesn't fit,
+// the rule fills the gap and is always at least two cells, and neither the
+// status mark at the right nor `after` (a run's percent, beside the title) is
+// ever cut. Every sum is in terminal cells, so a wide symbol or title
+// character still fits. The pane draws the toggle and rule dim, the number,
+// title, percent and mark in the todo's status color.
+export function headParts(n: number, title: string, right: string, width: number, after = '') {
   // The toggle and its space, `#N`, then a space either side of the rule and
-  // the right side.
-  const fixed = 2 + `#${n}`.length + 1 + 1 + cells(right)
+  // the right side, and `after` with the space before it.
+  const fixed = 2 + `#${n}`.length + 1 + 1 + cells(right) + (after ? 1 + cells(after) : 0)
   const room = width - fixed - 1 - 2
   let text = ''
   if (room >= 2 && cells(title) <= room) text = title
@@ -194,6 +195,24 @@ export function timeline(agentId: string, all: readonly Call[], turns: readonly 
     ...turns.filter(x => x.agentId === agentId).map((x, i): Entry => ({ at: x.startedAt, o: i * 2, turn: x })),
     ...all.filter(c => c.agentId === agentId).map((c, i): Entry => ({ at: c.startedAt, o: i * 2 + 1, call: c })),
   ].sort((x, y) => x.at - y.at || (x.turn ? -1 : 0) - (y.turn ? -1 : 0) || x.o - y.o)
+}
+
+// How far a todo in flight is, and the step it is on, from what its agents
+// reported (mcp__todo__progress): undefined at rest, or while nothing has
+// reported. Each agent reports its own part, so the todo's percent is the mean
+// over this run's agents: those that reported (one that finished stands at
+// 100) and those running that haven't yet, which count 0. An agent stopped or
+// failed is left out, as a fresh one carries its work on. The step is the
+// newest one a running agent gave, else the newest of all. A report from
+// outside its agents is kept on the todo, and read while none of them has one.
+export function progressOf(t: Todo, mine: readonly AgentNode[]): { percent: number; step: string } | undefined {
+  if (t.status !== 'running' && t.status !== 'paused') return undefined
+  const live = mine.filter(a => a.status !== 'stopped' && a.status !== 'failed' && (a.percent !== undefined || a.status === 'running'))
+  const said = live.filter(a => a.step !== undefined)
+  if (!live.some(a => a.percent !== undefined)) return t.percent === undefined ? undefined : { percent: t.percent, step: t.step ?? '' }
+  const percent = Math.round(live.reduce((n, a) => n + (a.percent ?? 0), 0) / live.length)
+  const newest = (l: readonly AgentNode[]) => [...l].sort((x, y) => (y.stepAt ?? 0) - (x.stepAt ?? 0))[0]
+  return { percent, step: (newest(said.filter(a => a.status === 'running')) ?? newest(said))?.step ?? '' }
 }
 
 // Where the ring goes when the chip it was on is no longer drawn (a todo's
@@ -550,15 +569,19 @@ export function drawPane($: $, e: RenderInput<'Pane'>, { queued, me, fault, ring
     // The status drawn as its mark at the right end; the word stays the
     // line's label.
     const [right] = markText(t.status, progress, f)
-    const p = headParts(t.n, t.title, right, inner)
+    // How far its run is, beside the title and never cut.
+    const far = progressOf(t, mine)
+    const pct = far ? `${far.percent}%` : ''
+    const p = headParts(t.n, t.title, right, inner, pct)
     return lit(
       `todo:${t.n}`,
-      <Button key={`todo:${t.n}`} label={`#${t.n} ${t.title}: ${t.status}${progress}`} plain onPress={() => void toggle($, `t${t.n}`)}>
+      <Button key={`todo:${t.n}`} label={`#${t.n} ${t.title}: ${t.status}${pct ? ` ${pct}` : ''}${progress}`} plain onPress={() => void toggle($, `t${t.n}`)}>
         <Text wrap="truncate-end">
           <Text dimColor>{isOpen ? '▾ ' : '▸ '}</Text>
           <Text color={gc}>
             <Text weight="semibold">#{t.n}</Text>
             {p.title}
+            {pct ? <Text weight="semibold"> {pct}</Text> : ''}
           </Text>
           <Text dimColor>{p.rule}</Text>
           <Text color={gc}>{right}</Text>
@@ -570,8 +593,22 @@ export function drawPane($: $, e: RenderInput<'Pane'>, { queued, me, fault, ring
   const todoRows = (t: Todo): Line[] => {
     const isOpen = open.has(`t${t.n}`)
     const mine = nodes.filter(a => a.todoN === t.n).sort((x, y) => x.startedAt - y.startedAt)
-    const head = lineAt(0)(header(t, isOpen, mine))
-    if (!isOpen) return [head]
+    // The step its run is on, on the one line under its header, open or
+    // closed, so a folded todo still says what is being worked on.
+    const step = progressOf(t, mine)?.step
+    const head = [
+      lineAt(0)(header(t, isOpen, mine)),
+      ...(step
+        ? [
+            lineAt(2)(
+              <Text key={`step:${t.n}`} dimColor wrap="truncate-end">
+                ⎿ {oneLine(step)}
+              </Text>,
+            ),
+          ]
+        : []),
+    ]
+    if (!isOpen) return head
     // Level 1: what it was asked to do, in 2 lines; how it ended; what can be
     // done now; and, once it has agents, the line that opens them.
     const subsOpen = open.has(`s${t.n}`)
@@ -632,7 +669,7 @@ export function drawPane($: $, e: RenderInput<'Pane'>, { queued, me, fault, ring
           )
         : '',
     ]
-    return [head, ...level1.filter((x): x is JSX.Element => x !== '').map(lineAt(2)), ...(subsOpen ? agentRows(t, mine) : [])]
+    return [...head, ...level1.filter((x): x is JSX.Element => x !== '').map(lineAt(2)), ...(subsOpen ? agentRows(t, mine) : [])]
   }
 
   // The tree's rule lines: a dim rule as wide as the tree's columns, cut

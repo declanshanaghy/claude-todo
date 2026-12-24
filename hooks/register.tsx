@@ -8,7 +8,7 @@ import { imageRefs, splitImages, thumbnail } from './images'
 import { DEFAULT_VIEW, OLD_DEFAULT_VIEW, SUMMARY, statusToast, tallyText } from './marks'
 import { type Chip, INFLIGHT, canMove, canResume, isOwnedElsewhere, moveRefusal, offers } from './moves'
 import { drawPane, focusOrder, listWindow, rehome, showRow } from './pane'
-import { execPrompt, firePrompt, landPrompt, restartPrompt, resumePrompt } from './protocol'
+import { STEP_MAX, execPrompt, firePrompt, landPrompt, restartPrompt, resumePrompt } from './protocol'
 
 export const PANE = 'todo'
 
@@ -788,6 +788,14 @@ async function clearRun($: $, n: number) {
   await update($, turns, l => l.filter(x => !gone.has(x.agentId)))
 }
 
+// A new run starts from nothing: what the todo's last run reported (its
+// agents' percent and step, kept with their record) no longer counts.
+async function clearProgress($: $, n: number) {
+  await editAgents($, l =>
+    l.map(a => (a.todoN === n && a.percent !== undefined ? assign(a, { percent: undefined, step: undefined, stepAt: undefined }) : a)),
+  )
+}
+
 // ---------- actions (pane buttons and /todo) ----------
 
 // What submit answers for a prompt held until the person's next message.
@@ -1010,8 +1018,9 @@ export async function execTodo($: $, t: Todo) {
     return why
   }
   // A move the guard refuses (the todo moved on meanwhile) starts nothing.
-  const held = await patchTodo($, t.n, x => ({ ...x, status: 'drafting' }))
+  const held = await patchTodo($, t.n, x => assign(x, { status: 'drafting', percent: undefined, step: undefined }))
   if (held !== undefined) return held
+  await clearProgress($, t.n)
   await patchUi($, u => ({
     ...u,
     expanded: u.expanded.includes(`t${t.n}`) ? u.expanded : [...u.expanded, `t${t.n}`],
@@ -1029,7 +1038,7 @@ export async function restartTodo($: $, t: Todo) {
     return
   }
   await clearRun($, t.n)
-  if ((await patchTodo($, t.n, x => assign(x, { status: 'drafting', taskId: undefined, runId: undefined }))) !== undefined) return
+  if ((await patchTodo($, t.n, x => assign(x, { status: 'drafting', taskId: undefined, runId: undefined, percent: undefined, step: undefined }))) !== undefined) return
   await patchUi($, u => ({ ...u, justStopped: u.justStopped.filter(x => x !== t.n) }))
   if ((await submit($, t, restartPrompt(t, await read($, cpuCap)))) !== undefined) return
   $.ui.toast(`↻ restarting #${t.n}`)
@@ -1410,6 +1419,21 @@ export const register: Register = (on, options) => {
       isDeferred: false,
     })
     await $.tool.register({
+      name: 'progress',
+      description:
+        `Report how far a todo-pane todo's work is, from the agent doing it: called by every agent running a todo as it starts, each time it moves on to a new step, and every few minutes within a long one. The pane shows the percent beside the todo's title and the step on the line below. It changes no status: mcp__todo__update does that.`,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          n: { type: 'integer', description: 'Todo number' },
+          percent: { type: 'integer', minimum: 0, maximum: 100, description: 'How much of your own task is finished, 0 to 100; 100 only once your part is finished' },
+          step: { type: 'string', maxLength: STEP_MAX, description: `What you are working on right now, in one plain line of at most ${STEP_MAX} characters` },
+        },
+        required: ['n', 'percent', 'step'],
+      },
+      isDeferred: false,
+    })
+    await $.tool.register({
       name: 'add',
       description:
         "Add a todo to this repo's todo-pane backlog (the home directory's outside a repo). Its title is all that is stored: executing it settles the rest with the user. Answers the new todo's number and title.",
@@ -1576,6 +1600,35 @@ export const register: Register = (on, options) => {
     if (a.status === 'done' || a.status === 'failed' || a.status === 'blocked') $.ui.toast(statusToast(t.n, a.status))
     const now = (await read($, todos)).find(x => x.n === t.n)
     return { result: `#${t.n} ${now?.title ?? t.title}: ${now?.status ?? t.status}` }
+  }).catch(toolFailed)
+
+  // A todo's agent says where it is: kept on its own row, so the agents of a
+  // Workflow never overwrite each other and the pane sums them (progressOf,
+  // pane.tsx). The agent is known by the loop the call came from, whatever
+  // `n` it named; a caller that is none of the todo's agents (Claude itself,
+  // an agent the mod never linked) is kept on the todo instead. No status
+  // moves here, so the list's rev only moves for that second kind.
+  on('tool.call', { tool: 'mcp__todo__progress' as never }, async ($, e) => {
+    const a = argsOf(e) as { n?: unknown; percent?: unknown; step?: unknown }
+    const from = (e as { agentId?: string }).agentId
+    const node = from === undefined ? undefined : (await read($, agents)).find(x => x.agentId === from)
+    const n = node?.todoN ?? Number(a.n)
+    const t = (await read($, todos)).find(x => x.n === n)
+    if (!t) return { result: `No todo #${String(a.n)}.`, isError: true as const }
+    const said = Number(a.percent)
+    const step = cut(str(a.step).replace(/\s+/g, ' ').trim(), STEP_MAX)
+    if (a.percent === undefined || a.percent === null || !Number.isFinite(said) || step === '') {
+      return { result: `Not recorded: give percent (0 to 100) and step (one line, at most ${STEP_MAX} characters).`, isError: true as const }
+    }
+    const percent = Math.min(100, Math.max(0, Math.round(said)))
+    if (node) {
+      const stepAt = await $.clock.now()
+      await editAgents($, l => l.map((x): AgentNode => (x.agentId === node.agentId ? { ...x, percent, step, stepAt } : x)))
+    } else {
+      const held = await patchTodo($, t.n, x => ({ ...x, percent, step }))
+      if (held !== undefined) return { result: held, isError: true as const }
+    }
+    return { result: `#${t.n} ${percent}%: ${step}` }
   }).catch(toolFailed)
 
   // A hook that throws is skipped, and the caller only hears that nothing
@@ -1775,7 +1828,8 @@ export const register: Register = (on, options) => {
         }
       } else if (node?.status === 'running') {
         const failed = 'reason' in e && e.reason === 'refusal'
-        await editAgents($, l => l.map((a): AgentNode => (a.agentId === id ? { ...a, status: failed ? 'failed' : 'done' } : a)))
+        // Its part is finished, whatever it last reported.
+        await editAgents($, l => l.map((a): AgentNode => (a.agentId === id ? (failed ? { ...a, status: 'failed' } : { ...a, status: 'done', percent: 100 }) : a)))
         // A lone background Agent's end isn't yet the todo's: whether its work
         // landed is Claude's to report (protocol step 6), so the todo stays
         // running until it does, with the answer's first line as a summary

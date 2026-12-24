@@ -4,7 +4,7 @@ import type { On } from 'claude-code'
 import type { AgentNode, Call, Todo } from '../types'
 import type { Op } from './db'
 import { CHIP, CHIP_SYMBOL, DISABLED_FILL, DIVIDER, GREYS, MARK, STOP_RED, SUMMARY, type Tone, statusToast, toneColor, toneFocus } from './marks'
-import { TAIL, clampLines, headParts } from './pane'
+import { TAIL, clampLines, headParts, progressOf } from './pane'
 import { type Chip, movesFrom } from './moves'
 import { HELP, NONE_PENDING, TODO_VERBS, VERBS, fireBlock } from './register'
 import { TABLE } from './transitions'
@@ -3099,6 +3099,178 @@ test('each todo is one line, its own splitter: toggle, #N and title in the statu
   expect(await ui.find({ type: 'Button', key: 'act:1:exec' })).toBeDefined()
   await ui.press({ key: 'todo:1' })
   expect(await ui.find({ type: 'Button', key: 'act:1:exec' })).toBeUndefined()
+  await ui.unmount()
+})
+
+// ---------- progress reports ----------
+
+test("mcp__todo__progress keeps an agent's percent and step on its own row, clamped and cut to 50 characters, and moves no status", async ($, on) => {
+  const db = seeded([running(1, 'Ship it'), aTodo(2, 'Later')], [agentNode('ag1', 1)])
+  engine(on, [], undefined, true, { db })
+  await start($)
+  const said = await $.tool.call({ tool: 'mcp__todo__progress', n: 1, percent: 40, step: 'Running the test suite', agentId: 'ag1' } as never)
+  expect(said.result).toBe('#1 40%: Running the test suite')
+  expect(said.isError).toBeFalsy()
+  expect(agentAt(db, 'ag1')).toMatchObject({ percent: 40, step: 'Running the test suite', status: 'running' })
+  expect(typeof agentAt(db, 'ag1').stepAt).toBe('number')
+  expect(todoAt(db, 1)).toMatchObject({ status: 'running' })
+  expect(todoAt(db, 1).percent).toBeUndefined()
+
+  // The agent is known by the loop it calls from, whatever number it names;
+  // its percent stays within 0 to 100 and its step is one line of 50 at most.
+  await $.tool.call({ tool: 'mcp__todo__progress', n: 2, percent: 140.6, step: `Rebasing onto main\nand then ${'x'.repeat(80)}`, agentId: 'ag1' } as never)
+  const cutTo = agentAt(db, 'ag1')
+  expect(cutTo.percent).toBe(100)
+  expect(cutTo.step).toHaveLength(50)
+  expect(cutTo.step).toMatch(/^Rebasing onto main and then x+…$/)
+  expect(todoAt(db, 2).percent).toBeUndefined()
+  await $.tool.call({ tool: 'mcp__todo__progress', n: 1, percent: -3, step: 'Starting', agentId: 'ag1' } as never)
+  expect(agentAt(db, 'ag1')).toMatchObject({ percent: 0, step: 'Starting' })
+
+  // A caller that is none of the todo's agents is kept on the todo itself.
+  await $.tool.call({ tool: 'mcp__todo__progress', n: 1, percent: 10, step: 'Planning' } as never)
+  expect(todoAt(db, 1)).toMatchObject({ percent: 10, step: 'Planning', status: 'running' })
+  expect(agentAt(db, 'ag1')).toMatchObject({ percent: 0, step: 'Starting' })
+
+  expect(await $.tool.call({ tool: 'mcp__todo__progress', n: 9, percent: 10, step: 'Planning' } as never)).toMatchObject({ result: 'No todo #9.', isError: true })
+  for (const bad of [{ percent: 50 }, { step: 'Testing' }, { percent: 'half', step: 'Testing' }, { percent: 50, step: '  ' }]) {
+    const no = await $.tool.call({ tool: 'mcp__todo__progress', n: 1, agentId: 'ag1', ...bad } as never)
+    expect(no.isError).toBe(true)
+    expect(String(no.result)).toContain('at most 50 characters')
+  }
+  expect(agentAt(db, 'ag1')).toMatchObject({ percent: 0, step: 'Starting' })
+})
+
+test('a todo in flight draws its percent beside its title and its step on the one line below, folded or open, and neither at rest', async ($, on) => {
+  const db = seeded(
+    [running(1, 'Ship it'), aTodo(2, 'Later'), aTodo(3, 'Halted', { status: 'stopped', hasRun: true })],
+    [agentNode('ag1', 1, { percent: 40, step: 'Running the test suite', stepAt: 5 }), agentNode('ag3', 3, { status: 'stopped', percent: 70, step: 'Was editing', stepAt: 3 })],
+  )
+  engine(on, [], undefined, true, { db })
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const head = await ui.find({ type: 'Button', key: 'todo:1' })
+  expect(head?.text).toMatch(/^▸ #1 Ship it 40% ─+ [·✢✳✶✻✽] 0\/1$/)
+  expect(head?.text.length).toBe(66)
+  expect((head as { props?: { label?: string } } | undefined)?.props?.label).toBe('#1 Ship it: running 40% 0/1')
+  // In the todo's status color, as its title is.
+  expect(textParts(head as never).find(p => p.text === ' 40%')?.props).toMatchObject({ weight: 'semibold' })
+  // The step: one dim line, cut rather than wrapped, under the folded header.
+  const steps = () => ui.findAll({ type: 'Text', text: /^⎿ / })
+  expect(await steps()).toHaveLength(1)
+  expect((await steps())[0]).toMatchObject({ text: '⎿ Running the test suite', props: { dimColor: true, wrap: 'truncate-end' } })
+  expect(await ui.find({ type: 'Button', key: 'act:1:pause' })).toBeUndefined()
+  // A todo at rest shows neither, whatever its last run reported.
+  expect((await ui.find({ type: 'Button', key: 'todo:2' }))?.text).toMatch(/^▸ #2 Later ─+ ●$/)
+  expect((await ui.find({ type: 'Button', key: 'todo:3' }))?.text).toMatch(/^▸ #3 Halted ─+ ■ 0\/1$/)
+  // Open, the step stays the first line under the header, once.
+  await ui.press({ key: 'todo:1' })
+  expect(await ui.find({ type: 'Button', key: 'act:1:pause' })).toBeDefined()
+  expect(await steps()).toHaveLength(1)
+  // A new report redraws both.
+  await $.tool.call({ tool: 'mcp__todo__progress', n: 1, percent: 85, step: 'Rebasing onto main', agentId: 'ag1' } as never)
+  expect((await ui.find({ type: 'Button', key: 'todo:1' }))?.text).toMatch(/^▾ #1 Ship it 85% ─+ /)
+  expect((await steps())[0]?.text).toBe('⎿ Rebasing onto main')
+  await ui.unmount()
+})
+
+test('at a narrow width the header cuts the title and keeps the percent, the rule and the status mark whole', async ($, on) => {
+  const db = seeded([running(1, 'Fix the kitty tab titles everywhere')], [agentNode('ag1', 1, { percent: 7, step: 'Reading the code', stepAt: 5 })])
+  engine(on, [], undefined, true, { db })
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal', props: { ...PANE.props, bodyColumns: 34 } })
+  const head = await ui.find({ type: 'Button', key: 'todo:1' })
+  expect(head?.text).toMatch(/^▸ #1 Fix the kitt… 7% ── [·✢✳✶✻✽] 0\/1$/)
+  expect(head?.text.length).toBe(30)
+  await ui.unmount()
+  expect(headParts(3, 'abcdefghijkl', '✓', 24, '100%').title).toBe(' abcdefgh…')
+})
+
+test("a todo's percent is the mean of its run's agents, a finished one at 100 and a silent running one at 0, and its step the newest a running one gave", () => {
+  const flow = running(1, 'Ship it', { mode: 'workflow' })
+  const nodes = [
+    agentNode('a', 1, { status: 'done', percent: 100, step: 'Committed', stepAt: 9 }),
+    agentNode('b', 1, { percent: 50, step: 'Editing the pane', stepAt: 4 }),
+    agentNode('c', 1, { percent: 20, step: 'Reading the code', stepAt: 2 }),
+    agentNode('d', 1),
+    // Stopped or failed: a fresh agent carries its work on, so it is left out.
+    agentNode('e', 1, { status: 'stopped', percent: 90, step: 'Old run', stepAt: 20 }),
+    // Finished before any report was kept: no part of this run.
+    agentNode('f', 1, { status: 'done' }),
+  ]
+  expect(progressOf(flow, nodes)).toEqual({ percent: 43, step: 'Editing the pane' })
+  // With every reporter finished, the newest step of all.
+  expect(progressOf(flow, [agentNode('a', 1, { status: 'done', percent: 100, step: 'Committed', stepAt: 9 }), agentNode('g', 1, { status: 'done', percent: 100 })])).toEqual({ percent: 100, step: 'Committed' })
+  // Nothing reported yet: nothing to draw, unless the todo itself was told.
+  expect(progressOf(flow, [agentNode('d', 1)])).toBeUndefined()
+  expect(progressOf({ ...flow, percent: 10, step: 'Planning' }, [agentNode('d', 1)])).toEqual({ percent: 10, step: 'Planning' })
+  expect(progressOf({ ...flow, percent: 10, step: 'Planning' }, nodes)?.percent).toBe(43)
+  // Only in flight: running or paused.
+  expect(progressOf({ ...flow, status: 'paused' }, nodes)?.percent).toBe(43)
+  for (const status of ['pending', 'drafting', 'planning', 'stopped', 'failed', 'blocked', 'done'] as const) {
+    expect(progressOf({ ...flow, status, percent: 10 }, nodes)).toBeUndefined()
+  }
+})
+
+test('an agent that finishes stands at 100%, and a new Exec or Restart starts the todo from nothing', async ($, on) => {
+  const db = seeded(
+    [running(1, 'Ship it', { percent: 5, step: 'Planning', prompt: 'p' }), running(2, 'Again', { percent: 5, step: 'Planning', prompt: 'p' })],
+    [agentNode('ag1', 1, { percent: 40, step: 'Running the test suite', stepAt: 5 }), agentNode('ag2', 2, { percent: 40, step: 'Editing', stepAt: 5 })],
+  )
+  engine(on, [], undefined, true, { db })
+  await start($)
+  await turnDone($, 'ag1', 'The checks fail.')
+  expect(agentAt(db, 'ag1')).toMatchObject({ status: 'done', percent: 100, step: 'Running the test suite' })
+  // A refusal finished nothing: it keeps what it said.
+  await turnDone($, 'ag2', 'No.', { refused: true })
+  expect(agentAt(db, 'ag2')).toMatchObject({ status: 'failed', percent: 40 })
+  await $.tool.call({ tool: 'mcp__todo__update', n: 1, status: 'failed', summary: 'checks fail' } as never)
+  const ui = await mountAll($)
+  // Exec keeps the old run's record, without what it reported.
+  await ui.press({ key: 'todo:1' })
+  await ui.press({ key: 'act:1:exec' })
+  expect(todoAt(db, 1).status).toBe('drafting')
+  expect(todoAt(db, 1).percent).toBeUndefined()
+  expect(todoAt(db, 1).step).toBeUndefined()
+  expect(agentAt(db, 'ag1')).toMatchObject({ status: 'done' })
+  expect(agentAt(db, 'ag1').percent).toBeUndefined()
+  expect(agentAt(db, 'ag1').step).toBeUndefined()
+  // Restart drops the run, and the todo's own report with it.
+  await ui.press({ key: 'todo:2' })
+  await ui.press({ key: 'act:2:restart' })
+  expect(todoAt(db, 2).status).toBe('drafting')
+  expect(todoAt(db, 2).percent).toBeUndefined()
+  expect(db.agents['ag2']).toBeUndefined()
+  await ui.unmount()
+})
+
+test('every protocol has each agent report its percent and step: at the start, at each new step, and within a long one', async ($, on) => {
+  const submitted: string[] = []
+  const db = seeded([
+    aTodo(1, 'New'),
+    aTodo(2, 'Stopped', { status: 'stopped', hasRun: true, prompt: 'p', mode: 'agent' }),
+    aTodo(3, 'Paused', { status: 'paused', hasRun: true, prompt: 'p', mode: 'agent', taskId: 'ag3' }),
+    aTodo(4, 'Blocked', { status: 'blocked', hasRun: true, prompt: 'p', mode: 'agent', branch: 'todo-4', summary: 'push refused' }),
+  ])
+  engine(on, submitted, undefined, true, { db })
+  await start($)
+  const ui = await mountAll($)
+  for (const [n, act] of [[1, 'exec'], [2, 'restart'], [3, 'resume'], [4, 'land']] as const) {
+    await ui.press({ key: `todo:${n}` })
+    await ui.press({ key: `act:${n}:${act}` })
+  }
+  expect(submitted).toHaveLength(4)
+  submitted.forEach((text, i) => {
+    expect(text).toContain('Progress rules: copy them into the prompt of every agent launched for this todo')
+    expect(text).toContain(`mcp__todo__progress tool, {n: ${i + 1}, percent, step}`)
+    expect(text).toContain('once as you start, again every time you move on to a new step, and within a long step at least every few minutes')
+    expect(text).toContain('a whole number from 0 to 100')
+    expect(text).toContain('one plain line of at most 50 characters')
+    expect(text).toContain('if the tool is missing or refuses, carry on with the work')
+    expect(text).toContain('progress rules below')
+  })
+  const [exec, restart] = submitted as [string, string, string, string]
+  for (const text of [exec, restart]) expect(text).toContain("every agent()'s prompt carries the progress rules below")
   await ui.unmount()
 })
 

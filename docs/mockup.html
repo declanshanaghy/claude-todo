@@ -295,6 +295,19 @@ const SUMMARY = {statusline:'merged 2 worktrees · commit 4f2a9c1', countmd:'212
 let S;
 function T(n, title, status, extra={}){ return Object.assign({id:'t'+n, n, title, status, expanded:false, subsOpen:false, confirm:null, renaming:false, agents:[], build:null, prompt:null, summary:null, mode:null, runId:null}, extra); }
 function startTodo(t, buildKey, mode){ t.build = buildKey; t.mode = mode; t.agents = BUILD[buildKey](); t.status = 'running'; t.runId = mode==='workflow' ? 'wf_'+Math.random().toString(36).slice(2,8) : null; }
+// What a todo in flight reports (mcp__todo__progress): each agent its own percent and the step it is on, in
+// one line of at most 50 characters. The todo's percent is the mean over its agents that reported (a finished
+// one stands at 100); its step, the one the agent furthest behind in a running wave is on.
+function progressOf(t){
+  if(t.status!=='running' && t.status!=='paused') return null;
+  const live = t.agents.filter(a=>a.status==='running'||a.status==='paused'||a.status==='done');
+  if(!live.length) return null;
+  const pct = a => a.status==='done' ? 100 : Math.round(100*a.cursor/Math.max(1,a.script.length+1));
+  const at = live.filter(a=>a.status!=='done').pop() || live[live.length-1];
+  const c = at.calls[at.calls.length-1];
+  const text = !c ? 'Starting' : c.say ? c.say.replace(/[*`#]/g,'') : `${c.tool} ${c.arg}`;
+  return { percent: Math.round(live.reduce((n,a)=>n+pct(a),0)/live.length), step: text.length>50 ? text.slice(0,49)+'…' : text };
+}
 function advance(t, n, silent=true){ for(let i=0;i<n;i++) step(t, silent); }
 
 function step(t, silent){
@@ -672,12 +685,16 @@ function renderPane(){
     const prog = t.agents.length && t.status!=='pending' && t.status!=='done' ? ` ${done}/${t.agents.length}` : '';
     const right = `<span class="${gc}" aria-label="${t.status}${prog}">${g}${prog}</span>`;
     const tw = t.expanded?'▾':'▸';
+    // In flight, its percent sits beside the title, never cut, and the step it is on takes the one line below, folded or open.
+    const far = progressOf(t);
+    const pct = far ? `<span class="${gc}">&nbsp;<b>${far.percent}%</b></span>` : '';
     // Level 0: the header is the splitter. One focusable line, never wraps: toggle, #N and title in the status color, a dim rule, the status mark.
     if(t.renaming){
       h += `<div class="row"><span class="dim">${tw} </span><span class="${gc}">${g}</span>&nbsp;#${t.n}&nbsp;<span class="inpwrap ${S.area==='pane'&&S.fid==='ren:'+t.id?'f':''}" data-fid="ren:${t.id}"><input class="inp" id="ren_${t.id}" value="${esc(t.title)}"></span></div>`;
     } else {
-      h += `<div class="row">${B('todo:'+t.id, `<span class="row thead" style="min-height:0"><span class="dim">${tw} </span><span class="${gc}"><b>#${t.n}</b>&nbsp;</span><span class="tt ${gc}">${esc(t.title)}</span><span class="fill"></span><span class="st">${right}</span></span>`, 'grow')}</div>`;
+      h += `<div class="row">${B('todo:'+t.id, `<span class="row thead" style="min-height:0"><span class="dim">${tw} </span><span class="${gc}"><b>#${t.n}</b>&nbsp;</span><span class="tt ${gc}">${esc(t.title)}</span>${pct}<span class="fill"></span><span class="st">${right}</span></span>`, 'grow')}</div>`;
     }
+    if(far) h += `<div class="row ind2 dim clamp1">⎿ ${esc(far.step)}</div>`;
     if(!t.expanded) return;
     // Level 1: what it was asked to do (2 lines), what you can do now, and how far it got.
     const acts = actRow(t);

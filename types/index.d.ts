@@ -39,6 +39,10 @@ export type Todo = {
   // Its agent can't be woken again (stopped by the person, or taken over from
   // another session): ▶ Resume starts a fresh agent on the work it kept.
   isAgentGone?: boolean
+  // What a report from outside its known agents said (see AgentNode): how far
+  // the run is, 0 to 100, and the step it is on, in one line.
+  percent?: number
+  step?: string
 }
 
 // A prompt the host refused because the session was stopped, held until the
@@ -59,6 +63,12 @@ export type AgentNode = {
   isWorktree: boolean
   status: 'running' | 'paused' | 'stopped' | 'done' | 'failed'
   startedAt: number
+  // What it last reported through mcp__todo__progress: how much of its own
+  // task is finished, 0 to 100, the step it is on, in one line of at most 50
+  // characters, and when it said so. The pane draws them with its todo.
+  percent?: number
+  step?: string
+  stepAt?: number
 }
 
 export type Call = {

@@ -1,6 +1,6 @@
 # Test cases
 
-**Coverage: 230 of 234 cases (98.3%)** are covered by `claude plugin test .`.
+**Coverage: 238 of 242 cases (98.3%)** are covered by `claude plugin test .`.
 
 Each row is one behaviour worth testing. "Covered by" names the test (by its title) that would fail if the behaviour broke. The tests run against `engine()`, the tests' stand-in for the host, which includes an in-memory SQLite that answers each script from its `-- op` header, so the rows below are about the mod's behaviour, not about the SQL text it sends.
 
@@ -78,6 +78,7 @@ Each row is one behaviour worth testing. "Covered by" names the test (by its tit
 | E6 | Rename trims and stores the new title | Rename stores the new title and puts the ring back on the row |
 | E7 | ▶ Exec on a stopped todo submits a fresh grill-me interview from its title, its last prompt given as background, and keeps the old run's agents and calls | Exec on a stopped todo grills again from its title, its last prompt as background, keeping its record |
 | E8 | Restart as-is clears the run ids and agents and submits the restart protocol | Restart as-is clears the run ids and its agents, then submits the restart protocol |
+| E40 | Every protocol (exec, restart, resume, land) carries the progress rules for every agent it launches, a Workflow's each included: report percent (0 to 100) and step (one line, at most 50 characters) with `mcp__todo__progress` at the start, at each new step and every few minutes within a long one, and carry on if the tool refuses | every protocol has each agent report its percent and step: at the start, at each new step, and within a long one |
 
 ## Settling the prompt
 
@@ -153,6 +154,7 @@ Each row is one behaviour worth testing. "Covered by" names the test (by its tit
 | T3 | An aborted turn (stopped outside the pane) stops the agent and its lone-Agent todo, keeping the task id for ⏵ Resume, and interrupts its open calls | an agent's turn ends it: a lone Agent's todo stays running until Claude reports, a refusal fails it, an abort stops it |
 | T3a | An agent stopped outside the pane stops its lone-Agent todo and keeps its id to resume | an agent stopped outside the pane stops its lone-Agent todo, keeping its id to resume |
 | T4 | A Workflow agent's end doesn't end the Workflow's todo | an agent's turn ends it: a lone Agent's todo stays running until Claude reports, a refusal fails it, an abort stops it |
+| T5 | An agent whose turn ends finished stands at 100% (a refusal keeps what it said); ▶ Exec on a todo that ran clears what its agents and the todo reported while keeping their record, and ↻ Restart clears the todo's own with the run | an agent that finishes stands at 100%, and a new Exec or Restart starts the todo from nothing |
 
 ## The mod's MCP tools
 
@@ -168,6 +170,9 @@ Each row is one behaviour worth testing. "Covered by" names the test (by its tit
 | M8 | `mcp__todo__add` adds a todo as `/todo add` does and answers `Added #N <title>`; an empty or missing title answers as an error and adds nothing | mcp__todo__add adds a todo and answers its number; an empty title answers as an error |
 | M9 | `mcp__todo__delete` deletes only a todo whose row offers ✕ Delete: one at rest, whether or not it has run, saying which branch stays; one in flight answers as an error with the same refusal `/todo delete` gives, naming the verb to use first, after which the delete goes through; an unknown number answers as an error | mcp__todo__delete removes a todo at rest, run or not, and refuses one in flight, as the chip and the command do |
 | M10 | `mcp__todo__exec` (▶ Exec's interview) answers at once that the exec is queued and submits nothing inside its own hook; the exec starts from a timer; a todo `/todo exec` refuses (done, in flight, unknown) answers as an error with the same text, and starts nothing | mcp__todo__exec queues an exec from a timer, and refuses what /todo exec refuses |
+| M11 | `mcp__todo__progress` from one of a todo's agents keeps its percent and step on that agent's own row, stamped with the time, and moves no status; the agent is known by the loop it calls from, whatever number it names | mcp__todo__progress keeps an agent's percent and step on its own row, clamped and cut to 50 characters, and moves no status |
+| M12 | A reported percent is rounded and kept within 0 to 100, and a step is one line of at most 50 characters, cut with … | mcp__todo__progress keeps an agent's percent and step on its own row, clamped and cut to 50 characters, and moves no status |
+| M13 | A report from a caller that is none of the todo's agents is kept on the todo itself; an unknown todo, a missing or non-numeric percent, or an empty step answers as an error and records nothing | mcp__todo__progress keeps an agent's percent and step on its own row, clamped and cut to 50 characters, and moves no status |
 
 ## Storage
 
@@ -252,6 +257,9 @@ Each row is one behaviour worth testing. "Covered by" names the test (by its tit
 | ID | Behaviour | Covered by |
 |---|---|---|
 | U90 | Every state draws its action chips on one row (a just-stopped todo included, Resume first and Details last), no element draws a blank line (no vertical padding or margin, spacer text, stray rule-only line or focus border; the only lines between items are the rules: a single `─` in a `div:N` Box above each later todo, a double `═` in a `div2:head` Box under the add element (the first todo draws none), and a double in a `div2:hidden` Box above the hidden footer, each one rule Text), and the old "What next?" line is gone | every state draws its actions on one row, and the pane has no blank lines |
+| U91 | A running or paused todo draws the percent its agents reported beside its title, in its status color, and the step it is on (`⎿ …`) on one dim line under its header, folded or open; a todo at rest draws neither, and a new report redraws both | a todo in flight draws its percent beside its title and its step on the one line below, folded or open, and neither at rest |
+| U92 | At a narrow width the header cuts the title with … and keeps the percent, the rule and the status mark whole | at a narrow width the header cuts the title and keeps the percent, the rule and the status mark whole |
+| U93 | A todo's percent is the mean over its run's agents: those that reported (a finished one at 100) and running ones that haven't (0), leaving out stopped and failed ones; its step is the newest a running agent gave, else the newest of all; with no agent's report it is what was kept on the todo | a todo's percent is the mean of its run's agents, a finished one at 100 and a silent running one at 0, and its step the newest a running one gave |
 | U1 | Level 1 sums a todo's agents on one `▸ N subtasks · d done · c calls` line; their rows wait behind it, and a subtask's calls never draw as code in the tree | M3: a tagged Agent links its spawn and its tool calls show under it |
 | U2 | A subtask's ☰ Details turns the pane into a call browser, with nothing to press while nothing in it is long enough to fold | M3: a tagged Agent links its spawn and its tool calls show under it |
 | U3 | The pane losing the keys (Esc) closes the dialog | M3: Esc (the pane losing the keys) closes the call browser |

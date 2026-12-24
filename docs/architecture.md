@@ -17,6 +17,7 @@ flowchart LR
     M -- "mcp__todo__update / list<br/>add · delete · exec" --> H
     M -- "launches" --> A
     A -. "tool calls, turns<br/>(seen through hooks)" .-> H
+    A -- "mcp__todo__progress<br/>percent · step" --> H
     H -- "atoms: the session's copy" --> P
     H -- "$.agent.spawn on add, rename" --> D
   end
@@ -196,6 +197,7 @@ sequenceDiagram
   loop its work
     W->>W: edit, commit
     W-->>H: each tool call recorded with input and response, and the text between them
+    W->>H: mcp__todo__progress (percent, step) at each new step
   end
   W->>W: run the project's checks
   W->>O: fetch, rebase onto origin/base, push HEAD:base
@@ -227,6 +229,30 @@ sequenceDiagram
 The picks run side by side but are grilled one at a time, so an answer never lands on the wrong todo. The queue of picks lives in the chat, not in the mod: a todo not yet reached is still pending, so a session that ends halfway leaves nothing stuck.
 
 The model is picked after the prompt is settled and the work classified, because only then is it known how hard each part is. The protocol describes what each model suits and says to take the cheapest with a high chance of getting it right first time, going up when two are close: a failed run costs more than one step up. A Workflow picks per agent. The choice and its reason are kept on the todo, and what an Agent was really launched on wins over what Claude reported, so a rerun after a failure or a stop starts from that evidence and a resume's fresh agent keeps the model.
+
+### What a run reports while it works
+
+A todo in flight says how far it is and what it is on. The protocol's progress rules travel in the prompt of every agent a todo launches (a Workflow's writers and its merge agent, a resume's fresh agent and a land agent included), and tell it to call `mcp__todo__progress` as it starts, each time it moves on to a new step, and every few minutes within a long one, with a percent of its own task and the step in one line of at most 50 characters. The call moves no status and is not recorded among the agent's calls.
+
+```mermaid
+flowchart LR
+  A1["Agent or Workflow agent"] -- "mcp__todo__progress<br/>n · percent · step" --> T{"Called from one of<br/>the todo's agents?"}
+  T -- yes --> N["kept on that agent's row<br/>percent · step · when"]
+  T -- no --> D["kept on the todo"]
+  N --> P["progressOf (hooks/pane.tsx)"]
+  D --> P
+  P --> H1["header: #N title 40% ─── ▶"]
+  P --> S1["line below: ⎿ Running the test suite"]
+```
+
+| Question | Answer | Why |
+|---|---|---|
+| Where is a report kept? | On the reporting agent's row, found by the loop the call came from | A Workflow's agents report side by side: one value on the todo would be overwritten by whichever spoke last |
+| What is the todo's percent? | The mean over its run's agents: those that reported, a finished one standing at 100, and running ones that haven't yet at 0. Stopped and failed agents are left out | Each agent only knows its own part, and a fresh agent carries a stopped one's work on |
+| What is its step? | The newest step a running agent gave, else the newest of all | The line says what is being worked on now |
+| When is it drawn? | While the todo is running or paused: the percent beside the title, which a narrow pane never cuts, and the step on one dim line under the header, folded or open | At rest the todo's summary says how it ended |
+| When does it start over? | ▶ Exec on a todo that ran strips what its kept agents reported, and ↻ Restart drops them with the run | A new run starts from nothing; a resume carries on, so it keeps them |
+| What if the tool refuses? | The agent carries on | The report only informs the pane |
 
 A dropped prompt (the host refusing it, a Stop standing) puts the todo back where it was and says why. An agent stopped outside the pane ends with an aborted turn, which marks its todo stopped and its agent as one that can't be woken. ⏵ Resume then has Claude start a fresh agent in the worktree the old one kept, briefed with its branch and the turns and calls already recorded; it does the same when a Workflow run belongs to another session, or after a takeover.
 

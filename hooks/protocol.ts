@@ -29,6 +29,16 @@ const GIT_RULES = (n: number) => `Git rules: copy them, with <base> filled in, i
 - The landing message: a summary line of at most 72 characters, "<area>: <what it does, imperative>"; a blank line; why it was needed and what changed, wrapped at 72 columns; the checks it passed; then the line "Todo: #${n}", then your usual commit attribution trailer. One todo lands as one commit: no merge, fixup or work-in-progress commits on <base>.
 - Report back: your branch, the landed commit's hash and summary line, each check run and its result, and whether it landed, what blocked its landing, or why the work failed.`
 
+// What a todo's agents tell the pane while they work: how far along they are
+// and the step they are on, which it draws with the todo. Each agent reports
+// for itself, so the rules travel in every agent's prompt, as the git rules do.
+export const STEP_MAX = 50
+const PROGRESS_RULES = (n: number) => `Progress rules: copy them into the prompt of every agent launched for this todo, whether it writes, merges or lands.
+- Report where you are with the mcp__todo__progress tool, {n: ${n}, percent, step}: once as you start, again every time you move on to a new step, and within a long step at least every few minutes, so the pane never shows work you have left behind.
+- percent: a whole number from 0 to 100, your honest estimate of how much of your own task is finished, validating and landing included. Never 100 before your part is finished: landed, or for an agent that doesn't land, committed with its checks passing.
+- step: what you are working on right now, in one plain line of at most ${STEP_MAX} characters ("Running the test suite", "Rebasing onto main").
+- It only informs the pane: if the tool is missing or refuses, carry on with the work.`
+
 // How a run ends, as Claude reports it: the one rule that every protocol
 // (exec, restart, resume, land) closes with. Finished work whose landing is
 // held up outside the todo is blocked, never failed, so the pane offers
@@ -64,7 +74,7 @@ const RUN_STEPS = (t: Todo, cap: number) => `Base branch: before launching, run 
 3. Classify the final prompt:
    - simple: one coherent piece of work a single agent can finish without coordination
    - multi-step: separable subtasks, or several files/areas that parallel writers should change
-${PICK_MODEL(t)}4. Simple → call mcp__todo__update {n: ${t.n}, mode: "agent", status: "running", model: "<model>: <why, in a few words>"}, then launch Agent with run_in_background: true, model: "<model>", isolation: "worktree", a description starting "[todo:${t.n}] ", and the final prompt plus any context it needs and the git rules below. The agent lands its own work. Do not wait for it.
+${PICK_MODEL(t)}4. Simple → call mcp__todo__update {n: ${t.n}, mode: "agent", status: "running", model: "<model>: <why, in a few words>"}, then launch Agent with run_in_background: true, model: "<model>", isolation: "worktree", a description starting "[todo:${t.n}] ", and the final prompt plus any context it needs and the git and progress rules below. The agent lands its own work. Do not wait for it.
 5. Multi-step → call mcp__todo__update {n: ${t.n}, mode: "workflow", status: "planning"}, then:
    a. EnterPlanMode. Take what the final prompt settles as given and don't ask it again; ask with AskUserQuestion only what splitting the work into subtasks newly opens.
    b. Write the plan: a mermaid execution tree (waves, which agents are writers in worktrees, the merge step) and a subtask table with each agent's model and why. ExitPlanMode for approval.
@@ -74,6 +84,7 @@ ${PICK_MODEL(t)}4. Simple → call mcp__todo__update {n: ${t.n}, mode: "agent", 
       - every agent() gets model: "<the model picked for its part>"; the merge agent's is never cheaper than the dearest writer's
       - data flows down the dependency tree only: pass each parent's returned result into its children's prompts; no queues or side channels
       - at most ${cap} agents in total; default to pipeline(), use a barrier only where a stage needs all prior results
+      - every agent()'s prompt carries the progress rules below, so each reports its own percent and step
       - a writer follows the git rules but doesn't land: it commits on its worktree branch, runs the checks that cover its part, and returns its branch name
       - the last wave is one "w<K>:merge@wt" agent in its own worktree: it merges every returned branch into its branch, resolving conflicts between writers by keeping both intents, then validates and lands per the git rules; it is the only agent that pushes
       - the script returns a one-line summary that says whether the work landed, and if not, what blocked its landing or why the work failed
@@ -82,6 +93,8 @@ ${PICK_MODEL(t)}4. Simple → call mcp__todo__update {n: ${t.n}, mode: "agent", 
 If the user dismisses a question at any point, call mcp__todo__update {n: ${t.n}, status: "${t.hasRun ? 'stopped' : 'pending'}"} and stop.
 
 ${GIT_RULES(t.n)}
+
+${PROGRESS_RULES(t.n)}
 
 ${TAG_RULES(t.n)}`
 
@@ -164,11 +177,13 @@ ${ctx.digest || '   (nothing recorded)'}
 Base branch: run git branch --show-current in the main checkout; that branch is <base>.
 1. First, from its last report and its branch (git log origin/<base>..<branch>, without changing anything): if its work is already complete and checked, and only landing it was blocked by something outside the todo, relaunch nothing and redo nothing. Call mcp__todo__update {n: ${t.n}, status: "blocked", summary: "<the blocker>; branch <its branch>"}, tell the user in one line that ⇡ Land retries the landing once the blocker is cleared, and stop. Otherwise go on.
 ${wake}
-3. Fallback: launch Agent with run_in_background: true and a description starting "[todo:${t.n}] " (no isolation: it works in a kept worktree)${t.model === undefined ? '' : `, and the model its work was on (${t.model}; the dearest, if there were several), or one step up (haiku, sonnet, opus, fable) if its record shows that model falling short`}. Its prompt: the todo's prompt above, then that it resumes work an earlier agent left, the kept worktrees and the record above, and these steps: cd into the first kept worktree (if it's gone or none was kept, git worktree add a new one, from that branch if it still exists, else off origin/<base>); read git log origin/<base>..HEAD, git status and git diff to see what's done; merge any other kept branches into it, keeping both sides' intent; then finish the task and land it under the git rules below.
+3. Fallback: launch Agent with run_in_background: true and a description starting "[todo:${t.n}] " (no isolation: it works in a kept worktree)${t.model === undefined ? '' : `, and the model its work was on (${t.model}; the dearest, if there were several), or one step up (haiku, sonnet, opus, fable) if its record shows that model falling short`}. Its prompt: the todo's prompt above, then that it resumes work an earlier agent left, the kept worktrees and the record above, and these steps: cd into the first kept worktree (if it's gone or none was kept, git worktree add a new one, from that branch if it still exists, else off origin/<base>); read git log origin/<base>..HEAD, git status and git diff to see what's done; merge any other kept branches into it, keeping both sides' intent; then finish the task and land it under the git rules below, reporting as the progress rules below say.
 4. Call mcp__todo__update {n: ${t.n}, status: "running"} only once the agent or run is actually going again. If neither 2 nor 3 started anything, call mcp__todo__update {n: ${t.n}, status: "${t.status}", summary: "resume failed: <why>"} and stop.
 5. On its completion notification call mcp__todo__update {n: ${t.n}, status, summary: "<one line>", branch: "<its branch>", landed: "<the pushed commit's hash, if it landed>"}. ${OUTCOME} Once it landed, remove its worktree and every kept worktree above, and delete their local branches.
 
 ${GIT_RULES(t.n)}
+
+${PROGRESS_RULES(t.n)}
 
 ${TAG_RULES(t.n)}`
 }
@@ -187,10 +202,12 @@ ${keptLines(kept)}
 Base branch: run git branch --show-current in the main checkout; that branch is <base>.
 1. Check the blocker from the main checkout, changing nothing (git status for files the work needs, git log origin/<base>..<base> for unpushed commits, git fetch origin for access).
 2. Still blocked: launch nothing. Call mcp__todo__update {n: ${t.n}, status: "blocked", summary: "still blocked: <the blocker>; branch <its branch>"}, tell the user in one line what to clear, and stop. If the blocker clears later in this session, go on with step 3 yourself; don't wait for another ⇡ Land.
-3. Cleared: launch Agent with run_in_background: true and a description starting "[todo:${t.n}] land" (no isolation: it works in the kept worktree), then call mcp__todo__update {n: ${t.n}, status: "running"}. Its prompt: that it lands finished work and changes nothing else, the branch and kept worktrees above, and these steps: cd into the worktree on that branch (gone? git worktree add one from the branch; the branch gone too? report the work lost); git fetch origin; if the branch's change is already on origin/<base> (landed by hand), push nothing and report that commit's hash as landed; otherwise land it under the git rules below, re-running every check on the rebased commit. If it can't be launched, call mcp__todo__update {n: ${t.n}, status: "blocked", summary: "land didn't start: <why>; branch <its branch>"} and stop.
+3. Cleared: launch Agent with run_in_background: true and a description starting "[todo:${t.n}] land" (no isolation: it works in the kept worktree), then call mcp__todo__update {n: ${t.n}, status: "running"}. Its prompt: that it lands finished work and changes nothing else, the branch and kept worktrees above, and these steps: cd into the worktree on that branch (gone? git worktree add one from the branch; the branch gone too? report the work lost); git fetch origin; if the branch's change is already on origin/<base> (landed by hand), push nothing and report that commit's hash as landed; otherwise land it under the git rules below, re-running every check on the rebased commit, and report as the progress rules below say. If it can't be launched, call mcp__todo__update {n: ${t.n}, status: "blocked", summary: "land didn't start: <why>; branch <its branch>"} and stop.
 4. On its completion notification call mcp__todo__update {n: ${t.n}, status, summary: "<one line>", branch: "<its branch>", landed: "<the pushed commit's hash, if it landed>"}. ${OUTCOME} Once it landed, remove its worktree and every kept worktree above, and delete their local branches.
 
 ${GIT_RULES(t.n)}
+
+${PROGRESS_RULES(t.n)}
 
 ${TAG_RULES(t.n)}`
 }
