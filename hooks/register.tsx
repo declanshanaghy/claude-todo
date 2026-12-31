@@ -5,11 +5,11 @@ import type { AgentNode, Attachment, Call, Confirm, Detail, ImageRef, Kept, Pane
 import { CWD, DbError, backups, callsAfter, dropBackups, importTodos, locate, snapshot, writeAgents, writeCall, writeTodos, writeTurn } from './db'
 import { drawDetail } from './detail'
 import { imageRefs, splitImages, thumbnail } from './images'
-import { attach, dropCopies } from './media'
+import { agentTmp, attach, dropCopies } from './media'
 import { DEFAULT_VIEW, OLD_DEFAULT_VIEW, SUMMARY, statusToast, tallyText } from './marks'
 import { type Chip, INFLIGHT, canMove, canResume, isOwnedElsewhere, moveRefusal, offers } from './moves'
 import { drawPane, focusOrder, listWindow, rehome, showRow } from './pane'
-import { STEP_MAX, execPrompt, firePrompt, landPrompt, restartPrompt, resumePrompt } from './protocol'
+import { STEP_MAX, execPrompt, firePrompt, landPrompt, restartPrompt, resumePrompt, tempRules } from './protocol'
 
 export const PANE = 'todo'
 
@@ -1838,13 +1838,26 @@ export const register: Register = (on, options) => {
   }).catch((_, e, next) => next(e))
 
   on('agent.spawn', async ($, e, next) => {
-    const ran = await next(e)
-    if (ran.deny !== undefined || !ran.agentId) return ran
     let n = (await read($, todos)).find(t => t.toolUseIds.includes(e.tool_use_id))?.n
     if (n === undefined && e.parentAgentId) {
       n = (await read($, agents)).find(a => a.agentId === e.parentAgentId)?.todoN
     }
-    if (n === undefined) return ran
+    if (n === undefined) return next(e)
+    // Each new agent gets a temp folder of its own, made here and named in its
+    // prompt, so it never rests on Claude passing a rule on. A woken agent's
+    // prompt can't be changed, and it was given its folder when it started.
+    let prompt = e.prompt
+    if (e.resume === undefined) {
+      let tmp: string | undefined
+      try {
+        tmp = await agentTmp($, n)
+      } catch (err) {
+        $.ui.toast(`todo: no temp folder made for an agent of #${n}, so it makes its own: ${err instanceof Error ? err.message : String(err)}`)
+      }
+      prompt = `${e.prompt}\n\n${tempRules(n, tmp)}`
+    }
+    const ran = await next({ ...e, prompt })
+    if (ran.deny !== undefined || !ran.agentId) return ran
     const label = (e.description || e.name || e.subagentType || 'agent').replace(/^\[todo:\d+\]\s*/, '')
     const m = /^w(\d+)\s*:\s*(.*)$/.exec(label)
     const name = (m?.[2] ?? label).trim()

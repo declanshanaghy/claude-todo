@@ -40,6 +40,20 @@ const PROGRESS_RULES = (n: number) => `Progress rules: copy them into the prompt
 - step: what you are working on right now, in one plain line of at most ${STEP_MAX} characters ("Running the test suite", "Rebasing onto main").
 - It only informs the pane: if the tool is missing or refuses, carry on with the work.`
 
+// What the mod adds to the prompt of each agent a todo starts, whoever wrote
+// it. Agents of one session share a scratchpad, so without this two todos'
+// helper files overwrite each other. `dir` is the folder made for this agent
+// alone; undefined when it couldn't be, and the agent makes its own.
+export const tempRules = (n: number, dir: string | undefined) => `Temporary files (todo #${n}): other agents are working on this machine at the same time.
+- ${
+  dir === undefined
+    ? `First make a folder of your own with mktemp -d "\${TMPDIR:-/tmp}/todo-${n}-XXXXXXXX" and note the path it prints.`
+    : `${dir} is your own folder, already made and empty; no other agent uses it.`
+} Put every temporary file there: scripts, logs, screenshots, downloads, test data. Use its full path each time, and set TMPDIR to it for commands that make temporary files themselves.
+- Use it instead of any scratchpad you are told of, which all agents of the session share, and never write straight into /tmp. This replaces any other temporary folder named in your task.
+- Never write, move or delete anything in a temporary folder you didn't make or weren't given. You may read a file there if your task names it.
+- Stop only processes you started, by their process id, never by name. If a port is taken, use another one.`
+
 // How a run ends, as Claude reports it: the one rule that every protocol
 // (exec, restart, resume, land) closes with. Finished work whose landing is
 // held up outside the todo is blocked, never failed, so the pane offers

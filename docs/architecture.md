@@ -256,6 +256,10 @@ The picks run side by side but are grilled one at a time, so an answer never lan
 
 The model is picked after the prompt is settled and the work classified, because only then is it known how hard each part is. The protocol describes what each model suits and says to take the cheapest with a high chance of getting it right first time, going up when two are close: a failed run costs more than one step up. A Workflow picks per agent. The choice and its reason are kept on the todo, and what an Agent was really launched on wins over what Claude reported, so a rerun after a failure or a stop starts from that evidence and a resume's fresh agent keeps the model.
 
+### Temp files stay apart
+
+Agents of one session share a scratchpad, so two todos running side by side could overwrite each other's helper files. The mod prevents it as each agent starts, in the `agent.spawn` hook: it makes a new folder with `mktemp` in Claude Code's temp folder and adds its path to that agent's prompt, with the rules (`tempRules` in `hooks/protocol.ts`): use it instead of the shared scratchpad, touch no other agent's folder, stop only processes you started. This covers a lone Agent, each agent of a Workflow, nested ones, a resume's fresh agent and a land agent, and doesn't depend on Claude passing a rule on. A woken agent still has the folder it started with. The mod removes none of them, since a report may point into one; the system clears its temp folder.
+
 ### What a run reports while it works
 
 A todo in flight says how far it is and what it is on. The protocol's progress rules travel in the prompt of every agent a todo launches (a Workflow's writers and its merge agent, a resume's fresh agent and a land agent included), and tell it to call `mcp__todo__progress` as it starts, each time it moves on to a new step, and every few minutes within a long one, with a percent of its own task and the step in one line of at most 50 characters. The call moves no status and is not recorded among the agent's calls.

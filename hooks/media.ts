@@ -66,14 +66,30 @@ async function sizeOf($: $, path: string) {
   }
 }
 
+// Claude Code's own temp folder for this user.
+async function claudeTmp($: $) {
+  const uid = (await $.process.run(['id', '-u'], CWD)).stdout.trim()
+  return `${(await $.env.get('CLAUDE_CODE_TMPDIR')) ?? '/tmp'}/claude-${uid}`
+}
+
+// Makes a new, empty temp folder no other agent has, for one agent of todo
+// #n; throws why it couldn't.
+export async function agentTmp($: $, n: number) {
+  const tmp = await claudeTmp($)
+  await must($, ['mkdir', '-p', tmp])
+  const r = await $.process.run(['mktemp', '-d', `${tmp}/todo-${n}-XXXXXXXX`], CWD)
+  const made = r.stdout.trim()
+  if (r.exitCode !== 0 || !made.startsWith(`${tmp}/`)) throw new Error(r.stderr.trim() || `mktemp exited ${r.exitCode} naming no folder`)
+  return made
+}
+
 // The saved copy of the session's image #n. Claude Code keeps a session's
 // pasted images in `<tmp>/claude-<uid>/<project>/<session>/images`, named by
 // number; the session's id alone finds the folder, whatever the project's is
 // called. Throws naming where it looked.
 async function pastedImage($: $, n: number) {
   const id = await $.session.id()
-  const uid = (await $.process.run(['id', '-u'], CWD)).stdout.trim()
-  const tmp = `${(await $.env.get('CLAUDE_CODE_TMPDIR')) ?? '/tmp'}/claude-${uid}`
+  const tmp = await claudeTmp($)
   const r = await $.process.run(['sh', '-c', 'ls -d "$1"/*/"$2"/images/"$3".*', 'sh', tmp, id, String(n)], CWD)
   const hit = r.stdout.split('\n').find(p => p !== '')
   if (r.exitCode !== 0 || hit === undefined) throw new Error(`Claude Code saved no image #${n} in ${tmp}/*/${id}/images`)

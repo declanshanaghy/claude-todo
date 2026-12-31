@@ -67,6 +67,8 @@ type Where = {
   disk?: Record<string, number>
   // Why every copy fails, when it does.
   copyFails?: string
+  // Why mktemp fails, when it does.
+  mktempFails?: string
   // How `mkdir -p` goes.
   mkdir?: 'ok' | 'fail' | 'throw'
   // Why the pane can't be placed, when it can't: an open answers it, and an
@@ -209,6 +211,10 @@ function engine(
     }
     runs.push([...e.argv])
     const [from = '', to = ''] = args
+    if (bin === 'mktemp') {
+      if (where.mktempFails !== undefined) return { value: err(`${where.mktempFails}\n`) }
+      return { value: ok(`${(args[1] ?? '').replace(/X+$/, String(runs.filter(r => r[0] === 'mktemp').length))}\n`) }
+    }
     if (bin === 'id') return { value: ok('501\n') }
     if (bin === 'sh' && args[1]?.startsWith('ls -d')) {
       const [tmp, id, n] = args.slice(3)
@@ -5296,4 +5302,38 @@ test('media can be added to a stored todo: /todo attach, a rename, the pane inpu
 
   expect(said(await todo($, 'attach'))).toBe('Usage: /todo attach <n> <image|@file|path>')
   expect(said(await todo($, 'attach 99 /tmp/c.png'))).toBe('No todo matches "99".')
+})
+
+test('every agent a todo starts is given a temp folder of its own, a Workflow\'s and nested ones too, and no other agent is touched', async ($, on) => {
+  const where: Where = { toasts: [] }
+  engine(on, [], undefined, true, where)
+  const prompts: Record<string, string> = {}
+  on('tool.call', { tool: 'Agent' }, () => ({ result: { status: 'async_launched', agentId: 'a1' } }))
+  on('tool.call', { tool: 'Workflow' }, () => ({ result: { status: 'async_launched', taskId: 'task9', runId: 'wf_abc' } }))
+  on('agent.spawn', (_, e) => ((prompts[e.name ?? ''] = e.prompt), { model: 'm', agentId: e.name ?? '' }))
+  await start($)
+  for (const title of ['One', 'Two']) await todo($, `add ${title}`)
+  for (const n of [1, 2]) await inChat($, n)
+  await $.tool.call({ tool: 'Agent', tool_use_id: 'tu1', description: '[todo:1] One', prompt: 'p' } as never)
+  await $.tool.call({ tool: 'Workflow', tool_use_id: 'tu2', script: "meta = { name: 'todo-2-two' }" } as never)
+  const spawn = (name: string, over: object) => $.agent.spawn({ prompt: `do ${name}`, name, description: name, ...over } as never)
+  await spawn('a1', { tool_use_id: 'tu1' })
+  await spawn('w1', { tool_use_id: 'tu2', workflow: { runId: 'wf_abc' } })
+  await spawn('w2', { tool_use_id: 'tu2', workflow: { runId: 'wf_abc' } })
+  await spawn('nested', { tool_use_id: 'inner', parentAgentId: 'a1' })
+  const given = ['a1', 'w1', 'w2', 'nested'].map(k => /(\/tmp\/claude-501\/todo-\d+-\d+) is your own folder/.exec(prompts[k] ?? '')?.[1])
+  expect(given).toEqual(['/tmp/claude-501/todo-1-1', '/tmp/claude-501/todo-2-2', '/tmp/claude-501/todo-2-3', '/tmp/claude-501/todo-1-4'])
+  expect(prompts['a1']?.startsWith('do a1\n\n')).toBe(true)
+
+  // A woken agent keeps the folder it has; an agent of no todo is left alone.
+  await spawn('woken', { tool_use_id: 'tu1', resume: { agentId: 'a1' } })
+  await spawn('stray', { tool_use_id: 'elsewhere' })
+  expect(prompts['woken']).toBe('do woken')
+  expect(prompts['stray']).toBe('do stray')
+
+  // No folder: the agent still starts, told to make its own, and the cause is said.
+  where.mktempFails = 'mktemp: No space left on device'
+  await spawn('full', { tool_use_id: 'tu1' })
+  expect(prompts['full']).toContain('First make a folder of your own with mktemp -d "${TMPDIR:-/tmp}/todo-1-XXXXXXXX"')
+  expect(where.toasts?.at(-1)).toContain('mktemp: No space left on device')
 })

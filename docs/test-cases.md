@@ -1,6 +1,6 @@
 # Test cases
 
-**Coverage: 246 of 250 cases (98.4%)** are covered by `claude plugin test .`.
+**Coverage: 247 of 251 cases (98.4%)** are covered by `claude plugin test .`.
 
 Each row is one behaviour worth testing. "Covered by" names the test (by its title) that would fail if the behaviour broke. The tests run against `engine()`, the tests' stand-in for the host, which includes an in-memory SQLite that answers each script from its `-- op` header, so the rows below are about the mod's behaviour, not about the SQL text it sends.
 
@@ -114,6 +114,7 @@ Each row is one behaviour worth testing. "Covered by" names the test (by its tit
 | L3 | A Workflow with `resumeFromRunId` links to the todo with that run, keeping fields the result leaves out; an unknown run links nothing | a resumed Workflow links by its resumeFromRunId, keeping what the result leaves out |
 | L4 | A refused launch records the call id and leaves the todo's status alone | a refused launch links the call but leaves the todo where it was |
 | L5 | A Workflow's agents link by its call and nested agents through their parent; `w<K>:` sets the wave, `@wt` marks a worktree; a stray spawn isn't linked | a Workflow's agents link by its call and nested ones through their parent, grouped by wave |
+| L5a | Every agent a todo starts (a lone Agent, a Workflow's, a nested one) has a temp folder made for it alone and named in its prompt; a woken agent and one of no todo are left as they are; when no folder can be made the agent starts all the same, told to make its own, and the cause is said | every agent a todo starts is given a temp folder of its own, a Workflow's and nested ones too, and no other agent is touched |
 | L6 | The tree groups a Workflow's agents under wave labels and marks worktree writers ⎇ | a Workflow's agents link by its call and nested ones through their parent, grouped by wave; level 2 is one row per subtask, grouped under its wave; level 3 its last 6 turns and calls, one line each |
 | L7 | A todo agent's call is written with its preview, fields and response | agents and tool calls are kept, so a later session can browse them |
 | L8 | A refused call is recorded as an error with its reason; an agent no todo owns isn't traced | a call's state follows its answer: a refusal is an error with its reason |
