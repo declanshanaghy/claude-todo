@@ -4,9 +4,11 @@ import type { On } from 'claude-code'
 import type { AgentNode, Call, Todo } from '../types'
 import type { Op } from './db'
 import { CHIP, CHIP_SYMBOL, DISABLED_FILL, DIVIDER, GREYS, MARK, STOP_RED, SUMMARY, type Tone, statusToast, toneColor, toneFocus } from './marks'
+import { mentionsIn } from './media'
 import { TAIL, clampLines, headParts, progressOf } from './pane'
 import { type Chip, movesFrom } from './moves'
 import { HELP, NONE_PENDING, TODO_VERBS, VERBS, fireBlock } from './register'
+import { execPrompt, firePrompt, restartPrompt, resumePrompt } from './protocol'
 import { TABLE } from './transitions'
 
 const PANE = {
@@ -61,6 +63,10 @@ type Where = {
   mtime?: (path: string) => number | undefined
   // A file's size in bytes, for a picture a Read names; undefined answers as missing.
   size?: (path: string) => number | undefined
+  // Files on disk by path, with their size: stat, cp, rm and the image lookup act on it.
+  disk?: Record<string, number>
+  // Why every copy fails, when it does.
+  copyFails?: string
   // How `mkdir -p` goes.
   mkdir?: 'ok' | 'fail' | 'throw'
   // Why the pane can't be placed, when it can't: an open answers it, and an
@@ -170,7 +176,7 @@ function engine(
   on('env.get', (_, e) => ({ value: e.name === 'HOME' ? '/home/me' : where.env?.[e.name] }))
   on('fs.stat', (_, e) => {
     const ms = where.mtime?.(e.path)
-    const size = where.size?.(e.path)
+    const size = where.size?.(e.path) ?? where.disk?.[e.path]
     if (size !== undefined) return { value: { kind: 'file', size, mtimeMs: ms ?? 0, isLink: false } } as never
     return (ms === undefined ? { value: undefined } : { value: { kind: 'file', size: 0, mtimeMs: ms, isLink: false } }) as never
   })
@@ -202,6 +208,21 @@ function engine(
       return { value: where.mkdir === 'fail' ? err('mkdir: Permission denied\n') : ok() }
     }
     runs.push([...e.argv])
+    const [from = '', to = ''] = args
+    if (bin === 'id') return { value: ok('501\n') }
+    if (bin === 'sh' && args[1]?.startsWith('ls -d')) {
+      const [tmp, id, n] = args.slice(3)
+      const hit = Object.keys(where.disk ?? {}).find(p => p.startsWith(`${tmp}/`) && p.includes(`/${id}/images/${n}.`))
+      return { value: hit === undefined ? err('ls: No such file or directory\n') : ok(`${hit}\n`) }
+    }
+    if (bin === 'cp') {
+      const size = where.disk?.[from]
+      if (where.copyFails !== undefined) return { value: err(`${where.copyFails}\n`) }
+      if (size === undefined || !where.disk) return { value: err(`cp: ${from}: No such file or directory\n`) }
+      where.disk[to] = size
+      return { value: ok() }
+    }
+    if (bin === 'rm' && where.disk) Reflect.deleteProperty(where.disk, to)
     return { value: ok('10\n') }
   })
   if (ownClock) on('clock.every', () => ({ value: undefined }))
@@ -5147,4 +5168,132 @@ test('every status move the code makes is in hooks/transitions.json, and every m
   const moves = [...made].filter(m => m.split(' → ')[0] !== m.split(' → ')[1])
   expect(moves.filter(m => !table.has(m))).toEqual([])
   expect([...table].filter(m => !made.has(m))).toEqual([])
+})
+
+// ---------- media attached to todos ----------
+
+const IMAGES = '/tmp/claude-501/-proj/s1/images'
+const DATA = '/home/me/.claude/plugins/data/todo'
+const said = (r: unknown) => (r as { text?: string }).text ?? ''
+
+test('mentionsIn finds pasted images, @ mentions and dropped media paths, and leaves other paths as text', () => {
+  const refs = (text: string) => mentionsIn(text).map(m => ('image' in m ? m.image : m.path))
+  expect(refs('see [Image #6] and [Image #12], then [Image #6]')).toEqual([6, 12])
+  expect(refs('per @docs/a.md, @src/b.ts#L3-9 and @"my notes.txt".')).toEqual(['docs/a.md', 'src/b.ts', 'my notes.txt'])
+  expect(refs('like /tmp/a.png or ~/Desktop/spec.pdf.')).toEqual(['/tmp/a.png', '~/Desktop/spec.pdf'])
+  expect(refs(String.raw`drop /tmp/Screen\ Shot\ 1.png here`)).toEqual(['/tmp/Screen Shot 1.png'])
+  expect(refs("drop '/tmp/Screen Shot 2.png' or /tmp/Screen Shot 3.png")).toEqual(['/tmp/Screen Shot 2.png', '/tmp/Screen Shot 3.png'])
+  // A path only talked about never swallows the file named after it.
+  expect(refs('in /src/app the box from /tmp/a.png is off, as in ~/x and @b.md')).toEqual(['/tmp/a.png', 'b.md'])
+  expect(mentionsIn('see @a.md, then').map(m => m.ref)).toEqual(['@a.md'])
+  expect(refs('rotate ~/.ssh/id_rsa and mail me@example.com about https://x.test/a.png')).toEqual([])
+})
+
+test('an image pasted into /todo is copied beside the database, listed, drawn in Details, and removed with its todo', async ($, on) => {
+  const where: Where = { disk: { [`${IMAGES}/6.png`]: 2048, [`${IMAGES}/16.png`]: 1 } }
+  const { db } = engine(on, [], undefined, true, where)
+  await start($)
+  expect(said(await todo($, 'add Split the tabs [Image #6]'))).toBe('Added #1 Split the tabs [Image #6] (attached: 6.png)')
+
+  const [a] = todoAt(db, 1).attachments ?? []
+  expect(a?.ref).toBe('[Image #6]')
+  expect(a?.mediaType).toBe('image/png')
+  expect(a?.path.startsWith(`${DATA}/media/`)).toBe(true)
+  // The session's own copy may go; the todo's stands.
+  Reflect.deleteProperty(where.disk ?? {}, `${IMAGES}/6.png`)
+  expect(where.disk?.[a?.path ?? '']).toBe(2048)
+  expect(JSON.stringify(await $.tool.call({ tool: 'mcp__todo__list' } as never))).toContain(a?.path ?? 'no path')
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await todo($, 'details 1')
+  expect(await ui.find({ type: 'Text', text: /Attachments \(1\)/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /\[Image #6\] 6\.png · 2 KB/ })).toBeDefined()
+  await ui.unmount()
+
+  await todo($, 'delete 1')
+  expect(where.disk?.[a?.path ?? '']).toBeUndefined()
+})
+
+test('an image Claude Code saved under another project folder is still found', async ($, on) => {
+  const { db } = engine(on, [], undefined, true, { disk: { '/tmp/claude-501/-elsewhere/s1/images/2.jpg': 9 } })
+  await start($)
+  await todo($, 'Look at [Image #2]')
+  expect(todoAt(db, 1).attachments?.map(a => a.mediaType)).toEqual(['image/jpeg'])
+})
+
+test('media that cannot be found or copied never loses the todo, and the answer says what and why', async ($, on) => {
+  const where: Where = { disk: { '/tmp/spec.pdf': 10 }, toasts: [] }
+  const { db } = engine(on, [], undefined, true, where)
+  await start($)
+  const gone = said(await todo($, 'add Fix it [Image #3]'))
+  expect(gone).toContain(`Not attached: [Image #3]: Claude Code saved no image #3 in /tmp/claude-501/*/s1/images`)
+  expect(todoAt(db, 1).title).toBe('Fix it [Image #3]')
+  expect(where.toasts?.some(t => t.includes('[Image #3]'))).toBe(true)
+
+  where.copyFails = 'cp: No space left on device'
+  expect(said(await todo($, 'add Follow /tmp/spec.pdf'))).toContain('could not be copied: cp: No space left on device')
+  expect(todoAt(db, 2).attachments).toEqual([{ ref: '/tmp/spec.pdf', name: 'spec.pdf', path: '/tmp/spec.pdf', bytes: 10, mediaType: 'application/pdf' }])
+})
+
+test("an @ mention of the repo's own file is kept where it is, one outside it is copied, and no file is no attachment", async ($, on) => {
+  const { db } = engine(on, [], undefined, true, { disk: { '/proj/docs/a.md': 5, '/elsewhere/b.txt': 6 } })
+  await start($)
+  await todo($, 'Follow @docs/a.md and @/elsewhere/b.txt, ask @someone')
+  const got = todoAt(db, 1).attachments ?? []
+  expect(got.map(a => a.name)).toEqual(['a.md', 'b.txt'])
+  expect(got[0]?.path).toBe('/proj/docs/a.md')
+  expect(got[0]?.isCopy).toBeUndefined()
+  expect(got[1]?.path.startsWith(`${DATA}/media/`)).toBe(true)
+})
+
+test('pasted text keeps its line breaks: the title is its first line, and exec hands Claude the whole', async ($, on) => {
+  const submitted: string[] = []
+  const { db } = engine(on, submitted)
+  await start($)
+  await todo($, 'add Fix this crash:\n  at a()\n\n  at b()')
+  expect(todoAt(db, 1).title).toBe('Fix this crash:')
+  expect(todoAt(db, 1).text).toBe('Fix this crash:\n  at a()\n\n  at b()')
+  await todo($, `add ${'x'.repeat(400)}`)
+  expect(todoAt(db, 2).title).toHaveLength(300)
+  expect(todoAt(db, 2).text).toHaveLength(400)
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'act:1:exec' })
+  expect(submitted.at(-1)).toContain(JSON.stringify('Fix this crash:\n  at a()\n\n  at b()'))
+  await ui.unmount()
+})
+
+test('every prompt that runs a todo names its attachments by path, and one without any says nothing of them', () => {
+  const t: Todo = { ...aTodo(1, 'Split [Image #6]'), attachments: [{ ref: '[Image #6]', name: '6.png', path: '/data/6.png', bytes: 2048, mediaType: 'image/png' }] }
+  const ctx = { kept: [], digest: '', canWake: false }
+  for (const p of [execPrompt(t, 4), restartPrompt(t, 4), resumePrompt(t, ctx)]) {
+    expect(p).toContain('- [Image #6] 6.png · 2 KB (image/png): /data/6.png')
+    expect(p).toContain('into the prompt of every agent you launch')
+  }
+  expect(firePrompt([t], 1)).toContain('attached: /data/6.png')
+  for (const p of [execPrompt(aTodo(1, 'Bare'), 4), restartPrompt(aTodo(1, 'Bare'), 4)]) expect(p).not.toContain('attached these files')
+})
+
+test('media can be added to a stored todo: /todo attach, a rename, the pane input and the MCP tools', async ($, on) => {
+  const { db } = engine(on, [], undefined, true, { disk: { [`${IMAGES}/1.png`]: 1, [`${IMAGES}/2.png`]: 2, '/tmp/c.png': 3, '/tmp/d.txt': 4 } })
+  await start($)
+  const refs = (n: number) => (todoAt(db, n).attachments ?? []).map(a => a.ref)
+  await todo($, 'add Plain')
+  expect(said(await todo($, 'attach 1 [Image #1]'))).toBe('#1 updated (attached: 1.png)')
+  // What it already has isn't attached twice.
+  expect(said(await todo($, 'attach 1 [Image #1]'))).toContain('Nothing new to attach to #1')
+  await todo($, 'rename 1 Plainer [Image #2]')
+  expect(refs(1)).toEqual(['[Image #1]', '[Image #2]'])
+  expect(JSON.stringify(await $.tool.call({ tool: 'mcp__todo__update', n: 1, attachments: ['/tmp/d.txt', '/tmp/none.txt'] } as never))).toContain('no file at /tmp/none.txt')
+  expect(refs(1)).toEqual(['[Image #1]', '[Image #2]', '/tmp/d.txt'])
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.input({ key: 'add', text: 'Like /tmp/c.png' })
+  expect(refs(2)).toEqual(['/tmp/c.png'])
+  await ui.unmount()
+  await $.tool.call({ tool: 'mcp__todo__add', title: 'From chat', attachments: ['/tmp/c.png'] } as never)
+  expect(refs(3)).toEqual(['/tmp/c.png'])
+
+  expect(said(await todo($, 'attach'))).toBe('Usage: /todo attach <n> <image|@file|path>')
+  expect(said(await todo($, 'attach 99 /tmp/c.png'))).toBe('No todo matches "99".')
 })

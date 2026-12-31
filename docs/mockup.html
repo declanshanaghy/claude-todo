@@ -795,7 +795,7 @@ document.addEventListener('keydown', e => {
     else if(/^\/todo\s+fire$/.test(v)){ chat('user',esc(v)); fireTodos(); }
     else if(m=v.match(/^\/todo\s+exec\s+#?(\d+)/)){ const t=S.todos.find(x=>x.n===+m[1]); if(t && (t.status==='pending'||t.status==='stopped'||t.status==='failed')) { t.expanded=true; execTodo(t); } else { chat('user',esc(v)); chat('sys', !t ? `todo: no #${m[1]}` : `todo: #${t.n} is ${t.status}`); } }
     else if(/^\/todo\s*(list)?$/.test(v)){ chat('user',esc(v)); chat('sys','todo: pane opened'); focusPane(); }
-    else if(m=v.match(/^\/todo\s+(?!(?:list|show|noshow|add|exec|fire|resume|land|pause|stop|restart|reset|delete|takeover|rename|leave|details)(?:\s|$))(.+)/)){ chat('user',esc(v)); const n=addTodo(m[1]); chat('sys',`todo: added #${n} ${esc(m[1])}`); render(); }
+    else if(m=v.match(/^\/todo\s+(?!(?:list|show|noshow|add|exec|fire|resume|land|pause|stop|restart|reset|delete|takeover|rename|attach|leave|details)(?:\s|$))(.+)/)){ chat('user',esc(v)); const n=addTodo(m[1]); chat('sys',`todo: added #${n} ${esc(m[1])}`); render(); }
     else { chat('user',esc(v)); chat('sys','(mockup: only /todo commands are simulated)'); }
   }
 });

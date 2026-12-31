@@ -3,6 +3,7 @@ import type { EngineInterface, RenderInput } from 'claude-code'
 import type { AgentNode, Call, Detail, ImageRef, Todo, Turn } from '../types'
 import { altOf, sourceOf } from './images'
 import { statusGlyph } from './marks'
+import { attachmentLine, canDraw } from './media'
 import { callGlyph, dur, ringBox, timeline } from './pane'
 import { showEarlier, unfold } from './register'
 
@@ -338,6 +339,21 @@ export function drawDetail($: EngineInterface, e: RenderInput<'Pane'>, data: Det
           {t.status} · {t.mode === 'workflow' ? 'Workflow' : t.mode === 'agent' ? 'single Agent' : 'not launched yet'}
         </Text>
         {kv('model', t.model)}
+
+        {/* All that was typed, when the title is only its first line. */}
+        {t.text ? heading('Text') : ''}
+        {t.text ? fold(`text:${t.n}`, t.text.slice(0, BUDGET / 2), s => <Text wrap="wrap">{s}</Text>) : ''}
+
+        {t.attachments?.length ? heading(`Attachments (${t.attachments.length})`) : ''}
+        {(t.attachments ?? []).map((a, k) =>
+          canDraw(a) ? (
+            picture({ ...a, name: a.ref.includes(a.name) ? a.name : `${a.ref} ${a.name}` }, `att:${t.n}:${k}`)
+          ) : (
+            <Text dimColor wrap="truncate-middle">
+              ▣ {attachmentLine(a)}
+            </Text>
+          ),
+        )}
 
         {heading('Prompt')}
         <Text wrap="wrap">{t.prompt ?? '(none yet: chosen when you exec it)'}</Text>

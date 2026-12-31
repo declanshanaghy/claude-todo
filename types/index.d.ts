@@ -14,6 +14,11 @@ export type TodoStatus =
 export type Todo = {
   n: number
   title: string
+  // What was typed or pasted, line breaks and all, when the title (its first
+  // line) doesn't hold the whole of it.
+  text?: string
+  // The images and files it was given, by reference: never their bytes.
+  attachments?: Attachment[]
   status: TodoStatus
   prompt?: string
   mode?: 'agent' | 'workflow'
@@ -98,6 +103,11 @@ export type ImageRef = {
   mediaType: string
   spooled?: boolean
 }
+
+// An image or file attached to a todo. `ref` is how its text names it
+// (`[Image #6]`, `@notes.md`, a path); `isCopy` marks a file the mod copied
+// beside the database, which goes when the todo does.
+export type Attachment = ImageRef & { ref: string; isCopy?: boolean }
 
 // What an agent wrote between its tool calls: one model step's visible text.
 // Kept in the calls table beside the calls, told apart by `kind`.

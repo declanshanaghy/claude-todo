@@ -29,6 +29,8 @@ The tests enforce 1–4. A new element or state needs a test there too.
 - **A prompt submitted from inside a hook waits on that hook's own turn.** Submit from `$.clock.after(0, …)`.
 - **Arrow keys scroll a pane taller than its window.** The `ui.scroll` hook turns ±1 arrows into ring moves.
 - **The host aborts a hook's in-flight `$.process.run` when the turn or agent it serves ends.** Database errors must stay non-fatal (`warn`). Only a missing `sqlite3` or data folder makes the pane read-only (`fail`).
+- **`command.run` gets text alone.** A pasted image is only `[Image #N]` there, its file in the session's temp image folder (`hooks/media.ts`). Any new way to give a todo text goes through `attach`, so its media is never lost.
+- **CI's pinned Claude Code sets which `$` calls exist.** One it lacks stops the whole module loading there, whatever the local types say, so run the tests on that version too.
 - **`$.ui.status` takes plain text only.**
 - **`Image` sources must be paths the host will open.** `$.fs.stat` them first, or the whole drawing is refused.
 - **An agent stopped by the person won't take a `SendMessage`.** One stopped with `TaskStop` will. Resume falls back to a fresh agent on the kept worktree.

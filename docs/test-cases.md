@@ -1,6 +1,6 @@
 # Test cases
 
-**Coverage: 238 of 242 cases (98.3%)** are covered by `claude plugin test .`.
+**Coverage: 246 of 250 cases (98.4%)** are covered by `claude plugin test .`.
 
 Each row is one behaviour worth testing. "Covered by" names the test (by its title) that would fail if the behaviour broke. The tests run against `engine()`, the tests' stand-in for the host, which includes an in-memory SQLite that answers each script from its `-- op` header, so the rows below are about the mod's behaviour, not about the SQL text it sends.
 
@@ -8,7 +8,7 @@ Each row is one behaviour worth testing. "Covered by" names the test (by its tit
 
 | ID | Behaviour | Covered by |
 |---|---|---|
-| C1 | `/todo add` stores a title-only todo with no model turn, and the pane lists it | M1: /todo add stores a title-only todo and the pane lists it |
+| C1 | `/todo add` stores a todo with no model turn, and the pane lists it | M1: /todo add stores a title-only todo and the pane lists it |
 | C2 | The pane's add input adds a todo | M1: the pane input adds a todo |
 | C3 | `/todo add` with no title answers with usage and stores nothing | /todo add with no title, a bare title, and an unplaceable pane each say so |
 | C4 | A first word that is no verb adds the whole args as a title (`/todo frobnicate`) | /todo add with no title, a bare title, and an unplaceable pane each say so |
@@ -40,6 +40,19 @@ Each row is one behaviour worth testing. "Covered by" names the test (by its tit
 | C30 | `/todo help` and `/todo ?` answer with every verb of the dispatcher's own table and its meaning, then the pane keys, one non-blank line each, none over 80 columns | /todo help and /todo ? list every verb then the pane keys, one short line each |
 | C31 | `help` and `?`, in any case and with words after, always answer with help and never become a todo title; other bare titles (`helpful hints`) are still added | help and ? are never a todo title: in any case and with words after, /todo answers with help and adds nothing |
 | C32 | A todo added through the pane's input or `/todo add` opens one level deep (prompt, chips, subtasks line) with its subtasks folded; todos already in the list stay folded, and an id already open isn't added twice | an added todo opens one level deep, from the pane or /todo add; todos already there stay folded |
+
+## Media on a todo
+
+| ID | Behaviour | Covered by |
+|---|---|---|
+| MA1 | `[Image #N]`, `@file` (quoted, or with line numbers) and a dropped picture, PDF or recording's path are each found once; an ordinary path, an address or a URL is not, and never swallows a file named after it | mentionsIn finds pasted images, @ mentions and dropped media paths, and leaves other paths as text |
+| MA2 | An image pasted into `/todo` is copied beside the database, so it outlasts the session's own; the answer, `mcp__todo__list` and Details show it, and ✕ Delete removes the copy | an image pasted into /todo is copied beside the database, listed, drawn in Details, and removed with its todo |
+| MA3 | The image is found by the session's id, whatever project folder it was saved under | an image Claude Code saved under another project folder is still found |
+| MA4 | Media that can't be found or copied never stops the todo being stored: the answer and a toast name it and the cause, and a file that can't be copied is attached where it is | media that cannot be found or copied never loses the todo, and the answer says what and why |
+| MA5 | `@file` keeps the path of one of the repo's own files and a copy of any other; `@someone` attaches nothing | an @ mention of the repo's own file is kept where it is, one outside it is copied, and no file is no attachment |
+| MA6 | Pasted text keeps its line breaks: the title is its first line, at most 300 characters, and exec hands Claude the whole | pasted text keeps its line breaks: the title is its first line, and exec hands Claude the whole |
+| MA7 | The exec, restart and resume prompts list each attachment's path, to be read first and passed to every agent; Fire's lists name them; with none, nothing is said | every prompt that runs a todo names its attachments by path, and one without any says nothing of them |
+| MA8 | `/todo attach`, a rename, the pane's input, `mcp__todo__add` and `mcp__todo__update` each attach media, never twice; a bad target or nothing to attach says so | media can be added to a stored todo: /todo attach, a rename, the pane input and the MCP tools |
 
 ## The counts: the pane's header or the status line
 

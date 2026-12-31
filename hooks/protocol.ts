@@ -1,4 +1,5 @@
 import type { Kept, Todo } from '../types'
+import { attachmentLine } from './media'
 
 // The texts the mod submits as prompts. The model does the asking, planning
 // and launching; the mod only tracks and controls what it launched.
@@ -44,6 +45,19 @@ const PROGRESS_RULES = (n: number) => `Progress rules: copy them into the prompt
 // held up outside the todo is blocked, never failed, so the pane offers
 // ⇡ Land rather than a ⏵ Resume that would redo it.
 const OUTCOME = `status is "done" only if the work landed (or there's no remote and it's committed). If the work is complete and its checks pass on its branch but landing it is blocked by something outside the todo (files it needs are uncommitted or await the user's review, <base> has unpushed commits, the push is refused for auth or by a hook), status is "blocked", with a summary naming the blocker and the branch; it keeps its worktree and branch for ⇡ Land to retry the landing. status is "failed" only when the work itself failed or its checks can't be made to pass, with a summary saying why and where the work is; it keeps its worktree and branch too. A notification that says it was stopped (by the user or by Claude) means status "stopped", with a summary of where its work is. Never leave the todo "running".`
+
+// What a todo asks for in the user's own words, whole.
+const asked = (t: Todo) => t.text ?? t.title
+
+// The media a todo was given. A prompt the mod submits is text alone, so each
+// file goes in by its path, and every agent is told to look at it.
+const fileLines = (t: Todo) => (t.attachments ?? []).map(a => `   - ${attachmentLine(a)} (${a.mediaType}): ${a.path}`).join('\n')
+const FILES = (t: Todo) =>
+  t.attachments?.length
+    ? `The user attached these files to the todo, and they are part of what it asks. Read each one now with the Read tool, before anything else. Copy this list, with its absolute paths, into the prompt of every agent you launch for this todo, and tell it to Read them first: an agent sees neither this chat nor files outside its worktree unless it is given their paths.
+${fileLines(t)}
+`
+    : ''
 
 // The worktrees a todo's agents kept, one line each.
 const keptLines = (kept: readonly Kept[]) =>
@@ -107,16 +121,17 @@ ${TAG_RULES(t.n)}`
 // whenever they like ("move on"): what is open then takes Claude's own
 // recommendation.
 const GRILL = (t: Todo) =>
-  `1. Settle with the user what work this todo needs, before planning or launching anything. Straight away call the Skill tool with {skill: "grill-me", args: ${JSON.stringify(t.title)}} and follow it to its end. That text is the user's own: don't rewrite it first, and don't offer drafted prompts to pick from.${t.prompt === undefined ? '' : `
+  `1. Settle with the user what work this todo needs, before planning or launching anything. Straight away call the Skill tool with {skill: "grill-me", args: ${JSON.stringify(asked(t))}} and follow it to its end. That text is the user's own: don't rewrite it first, and don't offer drafted prompts to pick from.${t.prompt === undefined ? '' : `
    - It was run before, with this prompt: background for the interview, not settled decisions. ${t.prompt}`}
    - If there is no grill-me skill, interview the user the same way yourself: look up every fact you can, ask only the decisions that are theirs, with AskUserQuestion rounds (up to 4 questions each, your recommended option first), until nothing is open or silently assumed; then show the decisions and ask for a final confirmation.
    - Change no files meanwhile: only look things up.
+   - If the user gives an image or file in an answer, keep it with the todo: mcp__todo__update {n: ${t.n}, attachments: ["<its absolute path>"]}, and name that path in the final prompt.
    - The user ends the interview whenever they choose: "finished grilling", "move on", "next", "that's enough" or anything to that effect, typed or given as an answer, means they are done and is itself the final confirmation. Ask nothing more, in planning either (a plan still gets its approval): settle whatever is open with the option you would have recommended, and list those defaults in one line and in the final prompt.
    - The interview's final confirmation is the go-ahead: once the user gives it, write the final prompt from the decisions, as a whole, self-contained task for an agent that hasn't seen this conversation (what to change, where, every decision made, and how to tell it's done), and go on without asking again. If they decide the work isn't worth doing, treat it as a dismissed question (below).`
 
 export function execPrompt(t: Todo, cap: number): string {
   return `[todo] Execute todo #${t.n} "${t.title}". Follow this protocol exactly.
-${GRILL(t)}
+${FILES(t)}${GRILL(t)}
 2. Call mcp__todo__update {n: ${t.n}, prompt: "<the final prompt>"}.
 ${RUN_STEPS(t, cap)}`
 }
@@ -125,7 +140,7 @@ ${RUN_STEPS(t, cap)}`
 // pick and launches it, one at a time. Each pick goes through mcp__todo__exec,
 // so it runs the same protocol as ▶ Exec, and the next one starts only once the
 // person is done with the one before. `free` is how many more agents may run.
-const oneTodo = (t: Todo) => `   - #${t.n} ${JSON.stringify(t.title)}${t.prompt === undefined ? '' : `: ${t.prompt}`}`
+const oneTodo = (t: Todo) => `   - #${t.n} ${JSON.stringify(asked(t))}${t.prompt === undefined ? '' : `: ${t.prompt}`}${(t.attachments ?? []).map(a => `\n     attached: ${a.path}`).join('')}`
 
 export function firePrompt(list: readonly Todo[], free: number): string {
   const pending = list.filter(t => t.status === 'pending')
@@ -150,8 +165,8 @@ ${busy.map(oneTodo).join('\n') || '   - none'}
 
 export function restartPrompt(t: Todo, cap: number): string {
   return `[todo] Restart todo #${t.n} "${t.title}" from scratch with its current prompt (it is already settled: don't interview the user about it; any old worktrees stay where they are):
-Prompt: ${t.prompt ?? t.title}
-${RUN_STEPS(t, cap)}`
+Prompt: ${t.prompt ?? asked(t)}
+${FILES(t)}${RUN_STEPS(t, cap)}`
 }
 
 // What a resume knows that a fresh agent would not: the work the todo's agents
@@ -167,8 +182,8 @@ export function resumePrompt(t: Todo, ctx: ResumeContext): string {
         ? `2. Call Workflow with {scriptPath: ${JSON.stringify(t.scriptPath ?? '')}, resumeFromRunId: ${JSON.stringify(t.runId)}} so finished agents come back from cache.${ctx.kept.length ? ' First edit the script so its merge agent also merges the kept branches above that no finished agent returned (an interrupted writer re-runs in a new worktree, so its partial commits would otherwise be left out).' : ''} If that call is refused or fails (the run belongs to another session or an earlier process), go to 3.`
         : `2. Send the stopped background agent ${JSON.stringify(t.taskId ?? '')} a SendMessage: "Continue the task where you stopped." It carries on in the worktree it had. If the message is refused (e.g. it was stopped by the user and won't be resumed) or the agent is unknown, go to 3.`
   return `[todo] Resume todo #${t.n} "${t.title}".
-Its prompt: ${t.prompt ?? t.title}
-Its last report: ${t.summary ?? '(none)'}${t.branch ? ` (branch ${t.branch})` : ''}
+Its prompt: ${t.prompt ?? asked(t)}
+${FILES(t)}Its last report: ${t.summary ?? '(none)'}${t.branch ? ` (branch ${t.branch})` : ''}
 Work it kept (git worktrees of its agents):
 ${kept}
 What its agents did before it stopped, newest last:

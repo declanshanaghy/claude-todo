@@ -32,6 +32,7 @@ flowchart LR
 | Piece | Role | Source |
 |---|---|---|
 | Hooks module | Registers `/todo`, the `mcp__todo__*` tools and the pane; links launched agents to their todo; records every tool call and the text its agents write between them; keeps the session's copy of the list in sync | `hooks/register.tsx` |
+| Media | Finds the images and files a todo's text names, and copies what may not last beside the database | `hooks/media.ts` |
 | Database layer | Builds each SQL script, runs it through `sqlite3`, parses the answer | `hooks/db.ts` |
 | Pane and call browser | Draw the tree, the action chips and the read-only dialog from the session's copy | `hooks/pane.tsx`, `hooks/detail.tsx` |
 | Protocol | The prompts Claude follows for exec (which starts with the `grill-me` interview), restart, resume and land, including the git rules | `hooks/protocol.ts` |
@@ -44,6 +45,7 @@ flowchart LR
 | Todos, agents, tool calls and turns | One SQLite file in Claude Code's plugin data folder, keyed by directory | Shared by every session and every copy of the mod; survives restarts |
 | The session's copy of its directory's rows | `$.state` atoms | The pane draws from them, and a write to one redraws it |
 | Pane layout (open rows, confirmations, focus ring, the view) | `$.state` atoms | Per session; nothing else needs it. What's open and the view outlast a reload |
+| Attached images and files | Copies in a `media` folder beside the database; the todo's row holds each one's path | A pasted image lives only in the session's temp folder; the database never holds bytes |
 | Settings | `/config` (`pluginConfigs`) or environment variables | Claude Code's standard plugin options |
 
 A list belongs to the git repo the session is in (each worktree is its own repo), or to the home directory outside one. If a session moves to another repo (`/cd`, a worktree move), the next sync loads that repo's list. A `/clear` or `/new` carries on under a new session id with the session's state reset and no `session.start`, so the mod sets itself up again at that `SessionStart` (and at any sync tick that finds no database handle), and the repo's list comes back from the database. Its todos stay its own: `session.end` notes the ending session id, and that boot takes over the todos it owned. A todo paused before it ever ran has no run to take, so it belongs to no session.
@@ -170,9 +172,33 @@ Pane-wide controls:
 | ☰ Details (subtask) | at the right end of each subtask's row, open or closed | opens the call browser; Esc returns to the subtask |
 | status toggles `▶ ● ✗ ⏸ ■ ⊘ ✓` · all/none/default | header, before 🔥 Fire | each shows or hides its state's todos (drafting and planning go with ▶ running), drawn as its mark and count, dimmed and struck through while hidden. The default view is every unfinished todo: running, pending, failed, paused, stopped and blocked, so a paused or stopped todo, which ⏵ Resume can pick up, and a blocked one, which ⇡ Land can land, never vanish; only done is hidden. A view stored before blocked had a toggle shows blocked wherever it showed failed, a status a stored view names that is no more is left out, and one stored as exactly the old default (running, pending, failed) reads as the new default, while a view set by hand stays as set; done sorts last when shown. The last toggle cycles default → all → none → default and reads what its next press makes: `all` lights every one, then reads `none`; `none` turns every one off, so the tree shows no todo, then reads `default`, which restores the default. From none, lighting one status shows just that status. A footer counts what the view hides. The todo the ring is on, and one just stopped, stay in the list whatever the view, except none, which hides them too and moves a ring left on one to the toggle. The view is kept with the pane's layout; the counts and the status line always count the whole list |
 
+## Media on a todo
+
+Whatever the prompt box takes, a todo keeps. Claude Code hands a slash command text alone (no attachments, and `$.prompt.media` answers only a `prompt.submit` hook), so the mod finds each item from how it reads in that text:
+
+| In the text | Where it is | What the todo keeps |
+|---|---|---|
+| `[Image #N]`, a pasted or dropped image | The session's image folder, which Claude Code fills before the command runs; the session's id finds it | A copy |
+| A full path to a picture, PDF or recording, as a dropped file arrives | That path | A copy |
+| `@file` | That path, from the session's directory | The path itself for the repo's own files, so they stay current; a copy for any other |
+| Pasted text | Already expanded in the command | All of it, line breaks included: the title is its first line |
+
+```mermaid
+flowchart LR
+  T["/todo add · pane input · rename<br/>/todo attach · MCP add, update"] --> M["attach (hooks/media.ts)"]
+  I["session's image folder"] --> M
+  F["files named by path or @"] --> M
+  M -- "cp" --> C["media folder beside the database"]
+  M -- "ref · path · type" --> R[("the todo's row")]
+  R --> D["☰ Details: thumbnails, names"]
+  R --> P["exec, restart, resume, fire prompts:<br/>each path, to Read first and pass on"]
+```
+
+A prompt the mod submits is text alone too, so the protocol lists each file by its absolute path and has Claude read it, then copy the list into every agent's prompt. A path merely talked about (a source file, a URL) stays text. Media that can't be found or copied never stops the todo being stored: the answer and a toast name it and the cause. ✕ Delete removes the copies with the todo, never an original.
+
 ## Running a todo
 
-Nothing happens to a todo until it is run: adding or renaming one only stores its title. ▶ Exec settles what it needs with you, then launches it:
+Nothing happens to a todo until it is run: adding or renaming one only stores its text and the media that came with it. ▶ Exec settles what it needs with you, then launches it:
 
 ```mermaid
 sequenceDiagram

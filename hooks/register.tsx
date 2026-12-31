@@ -1,10 +1,11 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { AgentNode, Call, Confirm, Detail, ImageRef, Kept, PaneUi, Queued, Todo, Turn, View } from '../types'
+import type { AgentNode, Attachment, Call, Confirm, Detail, ImageRef, Kept, PaneUi, Queued, Todo, Turn, View } from '../types'
 import { CWD, DbError, backups, callsAfter, dropBackups, importTodos, locate, snapshot, writeAgents, writeCall, writeTodos, writeTurn } from './db'
 import { drawDetail } from './detail'
 import { imageRefs, splitImages, thumbnail } from './images'
+import { attach, dropCopies } from './media'
 import { DEFAULT_VIEW, OLD_DEFAULT_VIEW, SUMMARY, statusToast, tallyText } from './marks'
 import { type Chip, INFLIGHT, canMove, canResume, isOwnedElsewhere, moveRefusal, offers } from './moves'
 import { drawPane, focusOrder, listWindow, rehome, showRow } from './pane'
@@ -111,6 +112,7 @@ function assign<T extends object>(o: T, patch: { [K in keyof T]?: T[K] | undefin
 }
 
 const str = (v: unknown) => (typeof v === 'string' ? v : '')
+const pathsOf = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && x !== '') : [])
 // JSON.stringify answers undefined for undefined, a function or a symbol.
 const json = (v: unknown, space?: number): string | undefined => JSON.stringify(v, null, space)
 
@@ -719,6 +721,7 @@ export const VERBS: readonly { verb: string; also?: readonly string[]; use: stri
   { verb: 'delete', use: '/todo delete <n|title>', means: "remove a todo that isn't in flight; its branch stays" },
   { verb: 'takeover', use: '/todo takeover <n|title>', means: "take another session's todo over" },
   { verb: 'rename', use: '/todo rename <n> <new title>', means: 'retitle a todo' },
+  { verb: 'attach', use: '/todo attach <n> <image|@file|path>', means: 'add images or files to a todo' },
   { verb: 'leave', use: '/todo leave <n|title>', means: 'leave a just-stopped todo as it is' },
   { verb: 'details', use: '/todo details <n|title>', means: 'its prompt, runs and agents in the pane' },
   { verb: 'tooltips', use: '/todo tooltips [on|off]', means: "turn the pane's hover labels on or off" },
@@ -761,23 +764,80 @@ export async function setTooltips($: $, arg: string) {
   return isOn ? 'Pane hover labels on.' : 'Pane hover labels off; /todo tooltips on brings them back.'
 }
 
-export async function addTodo($: $, title: string) {
-  const clean = title.trim()
-  if (!clean) return undefined
+// The longest title kept: a paste with no line break is cut here.
+const TITLE_MAX = 300
+
+// A todo's title is the first line of what was typed; `text` keeps the whole
+// of it when that is more (a pasted log, say).
+export function titled(raw: string): Pick<Todo, 'title' | 'text'> {
+  const text = raw.trim()
+  const title = cut(firstLine(text).replace(/\s+/g, ' '), TITLE_MAX)
+  return text.includes('\n') || text.length > TITLE_MAX ? { title, text } : { title }
+}
+
+const NOTHING = { files: [] as Attachment[], missed: [] as string[] }
+
+// Finds and keeps the media `text` and `paths` name for a todo that already
+// has `have`, saying what could not be attached.
+async function gather($: $, text: string, paths: readonly string[] = [], have: readonly Attachment[] = []) {
+  const at = await read($, db)
+  if (!at) return NOTHING
+  const d = await read($, dir)
+  const isHome = d === (await real($, (await $.env.get('HOME')) ?? ''))
+  const got = await attach($, { text, paths, have, data: at.file.slice(0, at.file.lastIndexOf('/')), ...(isHome ? {} : { repo: d }) })
+  for (const m of got.missed) $.ui.toast(`todo: not attached: ${m}`)
+  return got
+}
+
+// How an answer ends when media came along: what was attached, what wasn't.
+const mediaNote = ({ files, missed }: typeof NOTHING) =>
+  `${files.length > 0 ? ` (attached: ${files.map(f => f.name).join(', ')})` : ''}${missed.length > 0 ? ` Not attached: ${missed.join('; ')}.` : ''}`
+
+// Resolves the new todo's number and what to say of it; undefined for no
+// title, null when the list couldn't be saved.
+export async function addTodo($: $, raw: string, paths: readonly string[] = []) {
+  const said = titled(raw)
+  if (!said.title) return undefined
+  const got = await gather($, raw, paths)
   let n = 0
   const isSaved = await editTodos($, list => {
     n = Math.max(0, ...list.map(t => t.n)) + 1
-    const t: Todo = { n, title: clean, status: 'pending', toolUseIds: [], hasRun: false }
+    const t: Todo = { n, ...said, ...(got.files.length > 0 ? { attachments: got.files } : {}), status: 'pending', toolUseIds: [], hasRun: false }
     return [...list, t]
   })
   await syncStatus($)
   // A refused write has already said why.
-  if (!isSaved) return null
+  if (!isSaved) {
+    await dropCopies($, got.files)
+    return null
+  }
   // A new todo shows its first level (prompt, chips, subtasks line) at once;
   // its subtasks and their turns stay folded.
   await patchUi($, u => (u.expanded.includes(`t${n}`) ? u : { ...u, expanded: [...u.expanded, `t${n}`] }))
   $.ui.toast(`＋ added #${n}`)
-  return n
+  return { n, text: `Added #${n} ${said.title}${mediaNote(got)}` }
+}
+
+// Adds the media `text` and `paths` name to todo `n`, beside what it has.
+async function attachTo($: $, n: number, text: string, paths: readonly string[] = []) {
+  const have = (await read($, todos)).find(t => t.n === n)?.attachments ?? []
+  const got = await gather($, text, paths, have)
+  if (got.files.length === 0) return { ...got, held: undefined }
+  const held = await patchTodo($, n, t => ({ ...t, attachments: [...(t.attachments ?? []), ...got.files] }))
+  if (held !== undefined) await dropCopies($, got.files)
+  return { ...got, held }
+}
+
+// /todo attach <n> <image|@file|path>…: media for a todo already stored.
+async function attachCommand($: $, raw: string) {
+  const m = /^#?(\d+)\s+(\S[\s\S]*)$/.exec(raw.trim())
+  if (!m) return 'Usage: /todo attach <n> <image|@file|path>'
+  const n = Number(m[1])
+  if (!(await read($, todos)).some(t => t.n === n)) return `No todo matches "${m[1]}".`
+  const got = await attachTo($, n, m[2] ?? '')
+  if (got.held !== undefined) return `Not attached to #${n}: ${got.held}`
+  if (got.files.length === 0) return got.missed.length > 0 ? `Nothing attached to #${n}: ${got.missed.join('; ')}.` : `Nothing new to attach to #${n}: paste an image, or name a file as @file or by its full path.`
+  return `#${n} updated${mediaNote(got)}`
 }
 
 async function clearRun($: $, n: number) {
@@ -1211,6 +1271,7 @@ export async function deleteTodo($: $, t: Todo, via: Via = 'chip') {
   // A todo stopped a moment ago is no longer one to leave once it's gone.
   await patchUi($, u => ({ ...u, confirm: null, justStopped: isGone ? u.justStopped.filter(x => x !== t.n) : u.justStopped }))
   await syncStatus($)
+  if (isGone) for (const left of await dropCopies($, t.attachments ?? [])) await warn($, left)
   if (!isGone) return refused[0] ?? 'the todo list could not be saved'
   if (via === 'chip') await focus($, 'add')
   return say(`✕ #${t.n} deleted${t.branch ? `; its branch ${t.branch} stays` : ''}`)
@@ -1221,7 +1282,10 @@ export async function renameTodo($: $, n: number, title: string, via: Via = 'chi
   const clean = title.trim()
   const was = (await read($, todos)).find(t => t.n === n)
   const isNew = clean !== '' && was !== undefined && clean !== was.title
-  if (isNew) await patchTodo($, n, t => ({ ...t, title: clean }))
+  if (isNew) {
+    await patchTodo($, n, t => ({ ...t, title: clean }))
+    await attachTo($, n, clean)
+  }
   await patchUi($, u => ({ ...u, renaming: null }))
   if (via === 'chip') await focus($, `todo:${n}`)
   return isNew ? `✎ #${n} renamed ${clean}` : `#${n} is already called that.`
@@ -1396,7 +1460,7 @@ export const register: Register = (on, options) => {
     await $.command.register({
       name: 'todo',
       description:
-        'Per-directory todos: /todo [add] <title> · /todo exec <n|title> · /todo fire · /todo resume|land|pause|stop|restart|reset|delete|takeover|leave|details <n|title> · /todo rename <n> <new title> · /todo show · /todo noshow · /todo help',
+        'Per-directory todos: /todo [add] <title> · /todo exec <n|title> · /todo fire · /todo resume|land|pause|stop|restart|reset|delete|takeover|leave|details <n|title> · /todo rename <n> <new title> · /todo attach <n> <image|@file|path> · /todo show · /todo noshow · /todo help',
     })
     await $.tool.register({
       name: 'update',
@@ -1413,6 +1477,7 @@ export const register: Register = (on, options) => {
           summary: { type: 'string', description: 'One line, for done/failed/blocked: for blocked, what blocks the landing and the branch' },
           branch: { type: 'string', description: "The todo's git branch" },
           landed: { type: 'string', description: 'The commit hash it pushed to the base branch' },
+          attachments: { type: 'array', items: { type: 'string' }, description: 'Absolute paths of images or files the user gave for it in the chat, added to those it has' },
         },
         required: ['n'],
       },
@@ -1436,10 +1501,13 @@ export const register: Register = (on, options) => {
     await $.tool.register({
       name: 'add',
       description:
-        "Add a todo to this repo's todo-pane backlog (the home directory's outside a repo). Its title is all that is stored: executing it settles the rest with the user. Answers the new todo's number and title.",
+        "Add a todo to this repo's todo-pane backlog (the home directory's outside a repo). What is stored is its title and any media: executing it settles the rest with the user. Answers the new todo's number and title.",
       inputSchema: {
         type: 'object',
-        properties: { title: { type: 'string', description: 'What the todo is, in a few words' } },
+        properties: {
+          title: { type: 'string', description: 'What the todo is, in a few words. An [Image #N] or @file it names is attached' },
+          attachments: { type: 'array', items: { type: 'string' }, description: 'Absolute paths of images or files to attach' },
+        },
         required: ['title'],
       },
       isDeferred: false,
@@ -1512,6 +1580,8 @@ export const register: Register = (on, options) => {
     const verb = isBare ? 'add' : said
     const rest = isBare ? [said, ...words] : words
     const arg = rest.join(' ')
+    // What follows the verb as typed, its line breaks kept.
+    const raw = isBare ? e.args.trim() : e.args.trim().slice(said.length).trim()
     if (verb === 'noshow') {
       await patchUi($, u => ({ ...u, isHidden: true }))
       await $.ui.close({ id: PANE })
@@ -1527,10 +1597,11 @@ export const register: Register = (on, options) => {
       if (asked) return { text: opened.isPlaced ? 'Todo pane shown.' : `Todo pane can't be placed: ${opened.reason}` }
     }
     if (verb === 'add') {
-      const n = await addTodo($, arg)
-      if (n === undefined) return { text: 'Usage: /todo add <title>' }
-      return { text: n === null ? 'Not added: the todo list could not be saved.' : `Added #${n} ${arg.trim()}` }
+      const added = await addTodo($, raw)
+      if (added === undefined) return { text: 'Usage: /todo add <title>' }
+      return { text: added === null ? 'Not added: the todo list could not be saved.' : added.text }
     }
+    if (verb === 'attach') return { text: await attachCommand($, raw) }
     if (verb === 'exec') {
       if (arg === '') return { text: 'Usage: /todo exec <n|title>' }
       const t = await findTodo($, arg)
@@ -1575,6 +1646,7 @@ export const register: Register = (on, options) => {
       summary?: string
       branch?: string
       landed?: string
+      attachments?: unknown
     }
     const list = await read($, todos)
     const t = list.find(x => x.n === a.n)
@@ -1598,8 +1670,12 @@ export const register: Register = (on, options) => {
     // Moved meanwhile (another session's write) to where the move isn't allowed.
     if (held !== undefined) return { result: held, isError: true as const }
     if (a.status === 'done' || a.status === 'failed' || a.status === 'blocked') $.ui.toast(statusToast(t.n, a.status))
+    const paths = pathsOf(a.attachments)
+    const got = paths.length > 0 ? await attachTo($, t.n, '', paths) : { ...NOTHING, held: undefined }
     const now = (await read($, todos)).find(x => x.n === t.n)
-    return { result: `#${t.n} ${now?.title ?? t.title}: ${now?.status ?? t.status}` }
+    const text = `#${t.n} ${now?.title ?? t.title}: ${now?.status ?? t.status}`
+    if (got.held !== undefined) return { result: `${text}. Not attached: ${got.held}`, isError: true as const }
+    return { result: `${text}${mediaNote(got)}` }
   }).catch(toolFailed)
 
   // A todo's agent says where it is: kept on its own row, so the agents of a
@@ -1634,12 +1710,11 @@ export const register: Register = (on, options) => {
   // A hook that throws is skipped, and the caller only hears that nothing
   // answered: the mod's own tools say what failed instead.
   on('tool.call', { tool: 'mcp__todo__add' as never }, async ($, e) => {
-    const { title } = argsOf(e) as { title?: unknown }
-    const clean = typeof title === 'string' ? title.trim() : ''
-    const n = await addTodo($, clean)
-    if (n === undefined) return { result: 'Not added: the title is empty.', isError: true as const }
-    if (n === null) return { result: 'Not added: the todo list could not be saved.', isError: true as const }
-    return { result: `Added #${n} ${clean}` }
+    const { title, attachments } = argsOf(e) as { title?: unknown; attachments?: unknown }
+    const added = await addTodo($, str(title), pathsOf(attachments))
+    if (added === undefined) return { result: 'Not added: the title is empty.', isError: true as const }
+    if (added === null) return { result: 'Not added: the todo list could not be saved.', isError: true as const }
+    return { result: added.text }
   }).catch(toolFailed)
 
   // The chip's and the command's rule: only a todo whose row offers ✕ Delete.
@@ -1665,7 +1740,7 @@ export const register: Register = (on, options) => {
   on('tool.call', { tool: 'mcp__todo__list' as never }, async $ => {
     const list = await read($, todos)
     // An MCP-style tool answers text (or content blocks), never a bare object.
-    return { result: JSON.stringify(list.map(({ n, title, status, prompt, summary, mode, model }) => ({ n, title, status, prompt, summary, mode, model }))) }
+    return { result: JSON.stringify(list.map(({ n, title, text, attachments, status, prompt, summary, mode, model }) => ({ n, title, text, attachments: attachments?.map(({ ref, path }) => ({ ref, path })), status, prompt, summary, mode, model }))) }
   }).catch(toolFailed)
 
   on('tool.call', async ($, e, next) => {
